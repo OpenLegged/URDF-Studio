@@ -323,7 +323,10 @@ export function useAssetImportFromUrl(options: UseAssetImportFromUrlOptions) {
             // 属预期（浏览器直连对象存储拉取文件字节）。切勿在此加 origin 白名单或严格相等
             // 校验——那会误拒合法下载地址、导致导入失败（曾因该错误假设导致线上导入报错）。
             // 不带 credentials：URL 自带鉴权、不读 cookie，跨域带凭证反而可能触发 CORS 失败。
-            const fileResp = await fetch(fileInfo.url);
+            // 绕过 HTTP 缓存：预签名 URL 按秒签名，同一文件（如 thumbnail.png）会在同一秒内被
+            // 来源页以 <img>（不带 Origin）先加载并缓存；对象存储对无 Origin 的请求不回
+            // Access-Control-Allow-Origin 且无 Vary: Origin，cors fetch 命中那份缓存即被 CORS 拒绝。
+            const fileResp = await fetch(fileInfo.url, { cache: 'no-store' });
             if (!fileResp.ok) {
               throw new Error(`Failed to download ${fileInfo.path}: ${fileResp.statusText}`);
             }
