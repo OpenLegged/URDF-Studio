@@ -187,6 +187,10 @@ infra（URL 参数解析、BroadcastChannel 已有-tab 认领、并发下载与�
 - 并行下载由 `REMOTE_IMPORT_DOWNLOAD_CONCURRENCY`（8）限流的 worker pool 调度，不用
   `Promise.all(files.map(...))` 一次性发起全部请求（资产最多含 2000 文件，避免压垮浏览器与
   对象存储）；按原始 index 写回 `downloadedFiles`，保证 `webkitRelativePath` 顺序与文件列表一致
+- 预签名文件下载以 `cache: 'no-store'` 绕过 HTTP 缓存：预签名 URL 按秒签名，同一文件（如
+  `thumbnail.png`）会在同一秒内被来源页以不带 `Origin` 的 `<img>` 先加载并缓存，对象存储对无
+  `Origin` 的请求不回 `Access-Control-Allow-Origin` 且无 `Vary: Origin`，cors `fetch` 命中那份
+  缓存会被 CORS 拒绝并导致整个导入失败
 - 大小上限三道校验：`MAX_REMOTE_IMPORT_FILE_COUNT` = 2000（文件数）、
   `MAX_REMOTE_IMPORT_TOTAL_BYTES` = 512MB（累计）、`MAX_REMOTE_IMPORT_SINGLE_FILE_BYTES`
   = 512MB（单文件）；并行下载下累计字节检查为 best-effort，循环外对总量再做一次确定性兜底

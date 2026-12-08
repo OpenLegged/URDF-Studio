@@ -241,6 +241,29 @@ test('single and collection imports await credentials and never forward them to 
   }
 });
 
+test('object storage file downloads bypass the HTTP cache', async (t) => {
+  // Arrange: a presigned file URL that the source page may already have loaded
+  // via a non-CORS <img> (a cached response without Access-Control-Allow-Origin)
+  const fileRequests: { url: string; cache: RequestCache | undefined }[] = [];
+  t.mock.method(globalThis, 'fetch', async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes('/api/download-asset')) {
+      return Response.json({ success: true, data: {
+        rootFolderName: 'robot', files: [{ path: 'thumbnail.png', url: 'https://objects.example/signed-thumbnail' }],
+      } });
+    }
+    fileRequests.push({ url, cache: init?.cache });
+    return new Response('<png/>');
+  });
+
+  // Act
+  const actions = captureImportActions();
+  assert.deepEqual(await actions.importAssetFromBotWorld('one', 'https://botworld.enkeebot.com'), { success: true });
+
+  // Assert: the file fetch must never reuse a cache entry written by a non-CORS request
+  assert.deepEqual(fileRequests, [{ url: 'https://objects.example/signed-thumbnail', cache: 'no-store' }]);
+});
+
 test('401 is reported after one manifest request without a public-token retry', async (t) => {
   let requests = 0;
   setAssetDownloadAuthTokenProvider(async () => 'expired-user-token');
