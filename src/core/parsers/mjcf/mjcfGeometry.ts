@@ -49,6 +49,9 @@ function collectInlineMeshPoints(vertices?: number[]): THREE.Vector3[] {
     const x = vertices?.[index] ?? 0;
     const y = vertices?.[index + 1] ?? 0;
     const z = vertices?.[index + 2] ?? 0;
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+      continue;
+    }
     const key = `${x},${y},${z}`;
     if (!uniquePoints.has(key)) {
       uniquePoints.set(key, new THREE.Vector3(x, y, z));
@@ -58,26 +61,168 @@ function collectInlineMeshPoints(vertices?: number[]): THREE.Vector3[] {
   return Array.from(uniquePoints.values());
 }
 
+interface PlanarBasis {
+  origin: THREE.Vector3;
+  uAxis: THREE.Vector3;
+  vAxis: THREE.Vector3;
+  normal: THREE.Vector3;
+  characteristicScale: number;
+}
+
+function findPlanarBasis(points: readonly THREE.Vector3[]): PlanarBasis | null {
+  const origin = points[0];
+  if (!origin) {
+    return null;
+  }
+
+  let farthestPoint: THREE.Vector3 | null = null;
+  let maxDistSq = 0;
+  for (let i = 1; i < points.length; i += 1) {
+    const distSq = origin.distanceToSquared(points[i]);
+    if (distSq > maxDistSq) {
+      maxDistSq = distSq;
+      farthestPoint = points[i];
+    }
+  }
+  if (!farthestPoint || maxDistSq <= 1e-18) {
+    return null;
+  }
+
+  const primaryEdge = new THREE.Vector3().subVectors(farthestPoint, origin);
+  const candidateCross = new THREE.Vector3();
+  const bestCross = new THREE.Vector3();
+  const edge = new THREE.Vector3();
+  let maxCrossSq = 0;
+
+  for (let i = 1; i < points.length; i += 1) {
+    edge.subVectors(points[i], origin);
+    candidateCross.crossVectors(primaryEdge, edge);
+    const crossSq = candidateCross.lengthSq();
+    if (crossSq > maxCrossSq) {
+      maxCrossSq = crossSq;
+      bestCross.copy(candidateCross);
+    }
+  }
+
+  if (maxCrossSq <= 1e-18 * maxDistSq * maxDistSq) {
+    return null;
+  }
+
+  const normal = bestCross.normalize();
+  const uAxis = primaryEdge.normalize();
+  const vAxis = new THREE.Vector3().crossVectors(normal, uAxis).normalize();
+  return {
+    origin,
+    uAxis,
+    vAxis,
+    normal,
+    characteristicScale: Math.sqrt(maxDistSq),
+  };
+}
+
+function createPlanarConvexPolygonGeometry(
+  points: readonly THREE.Vector3[],
+  basis: PlanarBasis,
+): THREE.BufferGeometry | null {
+  const offset = new THREE.Vector3();
+  const projected = points
+    .map((point) => {
+      offset.subVectors(point, basis.origin);
+      return {
+        point,
+        u: offset.dot(basis.uAxis),
+        v: offset.dot(basis.vAxis),
+      };
+    })
+    .sort((left, right) => (left.u !== right.u ? left.u - right.u : left.v - right.v));
+
+  const cross2d = (
+    a: { u: number; v: number },
+    b: { u: number; v: number },
+    c: { u: number; v: number },
+  ): number => (b.u - a.u) * (c.v - a.v) - (b.v - a.v) * (c.u - a.u);
+
+  const lower: typeof projected = [];
+  for (const item of projected) {
+    while (lower.length >= 2 && cross2d(lower[lower.length - 2], lower[lower.length - 1], item) <= 0) {
+      lower.pop();
+    }
+    lower.push(item);
+  }
+
+  const upper: typeof projected = [];
+  for (let i = projected.length - 1; i >= 0; i -= 1) {
+    const item = projected[i];
+    while (upper.length >= 2 && cross2d(upper[upper.length - 2], upper[upper.length - 1], item) <= 0) {
+      upper.pop();
+    }
+    upper.push(item);
+  }
+
+  lower.pop();
+  upper.pop();
+  const hull = [...lower, ...upper];
+  if (hull.length < 3) {
+    return null;
+  }
+
+  const indices: number[] = [];
+  for (let i = 1; i + 1 < hull.length; i += 1) {
+    indices.push(0, i, i + 1);
+  }
+
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute(
+    'position',
+    new THREE.Float32BufferAttribute(
+      hull.flatMap(({ point }) => [point.x, point.y, point.z]),
+      3,
+    ),
+  );
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
 export function createInlineMJCFMeshObject(meshDef: MJCFMesh): THREE.Object3D | null {
   const points = collectInlineMeshPoints(meshDef.vertices);
   if (points.length < 3) {
     return null;
   }
 
-  let geometry: THREE.BufferGeometry;
-  if (points.length === 3) {
-    geometry = new THREE.BufferGeometry();
-    geometry.setAttribute(
-      'position',
-      new THREE.Float32BufferAttribute(
-        points.flatMap((point) => [point.x, point.y, point.z]),
-        3,
-      ),
-    );
-    geometry.setIndex([0, 1, 2]);
-    geometry.computeVertexNormals();
+  const basis = findPlanarBasis(points);
+  if (!basis) {
+    return null;
+  }
+
+  const offset = new THREE.Vector3();
+  let maxPlaneDistance = 0;
+  for (const point of points) {
+    const distance = Math.abs(offset.subVectors(point, basis.origin).dot(basis.normal));
+    if (distance > maxPlaneDistance) {
+      maxPlaneDistance = distance;
+    }
+  }
+
+  let geometry: THREE.BufferGeometry | null = null;
+  if (points.length === 3 || maxPlaneDistance <= 1e-6 * basis.characteristicScale) {
+    geometry = createPlanarConvexPolygonGeometry(points, basis);
   } else {
-    geometry = new ConvexGeometry(points);
+    try {
+      const convex = new ConvexGeometry(points);
+      if ((convex.getAttribute('position')?.count ?? 0) >= 3) {
+        geometry = convex;
+      } else {
+        convex.dispose();
+        geometry = createPlanarConvexPolygonGeometry(points, basis);
+      }
+    } catch {
+      geometry = createPlanarConvexPolygonGeometry(points, basis);
+    }
+  }
+
+  if (!geometry) {
+    return null;
   }
 
   return new THREE.Mesh(geometry, createDefaultMaterial());
