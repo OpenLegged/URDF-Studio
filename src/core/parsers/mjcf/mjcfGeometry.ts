@@ -559,7 +559,8 @@ export async function createGeometryMesh(
       if (meshDef.vertices?.length) {
         const inlineMesh = createInlineMJCFMeshObject(meshDef);
         if (!inlineMesh) {
-          throw createMJCFGeometryError('Inline mesh could not be constructed', geom.mesh);
+          console.warn(`[MJCFLoader] Skipping degenerate inline mesh: ${geom.mesh}`);
+          return null;
         }
 
         return applyMeshAssetTransform(inlineMesh, meshDef);
