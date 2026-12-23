@@ -149,10 +149,6 @@ function resolveElementKey(
     return `${element.tagName}:value:${value}`;
   }
 
-  if (element.tagName === 'worldbody' || element.tagName === 'asset') {
-    return element.tagName;
-  }
-
   return `${element.tagName}:index:${fallbackIndex}`;
 }
 
@@ -616,6 +612,20 @@ function patchUrdfLikeSource({
   return applyTextReplacements(patched, replacements);
 }
 
+function collectMjcfModelSections(xml: string): KeyedElement[] {
+  // MJCF can split a scene across multiple asset/worldbody sections. Match by
+  // occurrence within each tag so a consolidated section is only written once.
+  const counts = new Map<string, number>();
+  return collectDirectChildren(xml, 'mujoco')
+    .filter(({ tagName }) => MJCF_MODEL_SECTION_TAGS.has(tagName))
+    .map((bounds) => {
+      const { tagName, startOffset, endOffset } = bounds;
+      const index = counts.get(tagName) ?? 0;
+      counts.set(tagName, index + 1);
+      return { key: `${tagName}:${index}`, tagName, bounds, text: xml.slice(startOffset, endOffset) };
+    });
+}
+
 function patchMjcfSource(sourceContent: string, generatedContent: string): string {
   const sourceRoot = findRootElement(sourceContent, 'mujoco');
   const generatedRoot = findRootElement(generatedContent, 'mujoco');
@@ -640,12 +650,8 @@ function patchMjcfSource(sourceContent: string, generatedContent: string): strin
     throw new SourcePreservingExportError('Cannot re-locate <mujoco> root for MJCF export.');
   }
 
-  const sourceSections = collectKeyedChildren(patched, 'mujoco', (tagName) =>
-    MJCF_MODEL_SECTION_TAGS.has(tagName),
-  );
-  const generatedSections = collectKeyedChildren(generatedContent, 'mujoco', (tagName) =>
-    MJCF_MODEL_SECTION_TAGS.has(tagName),
-  );
+  const sourceSections = collectMjcfModelSections(patched);
+  const generatedSections = collectMjcfModelSections(generatedContent);
   const sourceSectionsByKey = new Map(sourceSections.map((section) => [section.key, section]));
   const generatedSectionsByKey = new Map(
     generatedSections.map((section) => [section.key, section]),

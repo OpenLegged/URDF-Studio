@@ -60,6 +60,7 @@ export interface UrdfVisualMaterial {
   passes?: GazeboMaterialPass[];
   textureRepeat?: [number, number];
   /** MuJoCo 2D texture repeat uses geom half-size instead of normalized object UVs. */
+  mjcfSpecular?: number;
   mjcfTextureUniform?: boolean;
   mjcfBuiltinTexture?: MjcfBuiltinTexture;
 }
@@ -124,7 +125,15 @@ export interface MjcfMeshAsset {
   refquat?: [number, number, number, number];
 }
 
+export const MJCF_CONTACT_ATTRIBUTES = new Set([
+  'contype', 'conaffinity', 'friction', 'priority', 'condim', 'solref', 'solimp', 'margin', 'gap',
+]);
+
 export interface UrdfVisual {
+  /** Native half-extents (zero means infinite) and rendering grid spacing. */
+  mjcfPlaneSize?: [number, number, number];
+  /** Contact attributes when the original MJCF geom also supplied collision. */
+  mjcfSharedContact?: Record<string, string>;
   name?: string;
   type: GeometryType;
   dimensions: Vector3; // Used variably based on type (x=radius, y=length for cylinder)

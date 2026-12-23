@@ -119,6 +119,46 @@ test('resolveSourcePreservingExportContent patches MJCF model-owned sections and
   assert.equal(parseMJCF(result.content)?.name, 'demo_updated');
 });
 
+for (const splitGenerated of [false, true]) {
+  test(`MJCF export writes each generated section once with split scene sections (split output: ${splitGenerated})`, () => {
+    const robot = '<body name="base"><geom type="sphere" size="0.1"/></body>';
+    const floor = '<geom name="floor" type="plane" size="2 2 0.01"/>';
+    const red = '<material name="red" rgba="1 0 0 1"/>';
+    const blue = '<material name="blue" rgba="0 0 1 1"/>';
+    const source = `<mujoco model="scene">
+      <asset>${red}</asset>
+      <worldbody>${robot}</worldbody>
+      <!-- scene settings -->
+      <option timestep="0.003"/>
+      <asset>${blue}</asset>
+      <worldbody>${floor}</worldbody>
+    </mujoco>`;
+    const generatedContent = splitGenerated
+      ? `<mujoco model="scene"><asset>${red}</asset><asset>${blue}</asset>
+          <worldbody>${robot}</worldbody><worldbody>${floor}</worldbody></mujoco>`
+      : `<mujoco model="scene"><asset>${red}${blue}</asset><worldbody>${robot}${floor}</worldbody></mujoco>`;
+
+    const result = resolveSourcePreservingExportContent({
+      format: 'mjcf',
+      sourceFile: { name: 'scene.xml', format: 'mjcf', content: source },
+      currentRobot: parseMJCF(source),
+      generatedContent,
+      mjcfModelSections: 'generated',
+    });
+
+    assert.equal(result.strategy, 'source-preserved');
+    assert.match(result.content, /<!-- scene settings -->/);
+    const doc = new DOMParser().parseFromString(result.content, 'text/xml');
+    assert.equal(doc.querySelector('option')?.getAttribute('timestep'), '0.003');
+    for (const tag of ['asset', 'worldbody']) {
+      assert.equal(doc.querySelectorAll(tag).length, splitGenerated ? 2 : 1);
+    }
+    for (const name of ['red', 'blue', 'base', 'floor']) {
+      assert.equal(doc.querySelectorAll(`[name="${name}"]`).length, 1);
+    }
+  });
+}
+
 test('resolveSourcePreservingExportContent drops stale MJCF keyframes that override generated root pose', () => {
   const source = `<?xml version="1.0"?>
 <mujoco model="floating_demo">

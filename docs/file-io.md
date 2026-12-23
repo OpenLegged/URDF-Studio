@@ -102,6 +102,8 @@
 - `canPreserveGeometryInSource` 同时保护主/附加 visual 和 collision：不能把格式导出的包围盒、空几何或忽略几何等近似结果写成当前模型的源码。源码同步、AI 对比与 `.usp` 可选产物共用该检查；AI 对比只复用语义 hash 匹配的源码草稿。局部源码 patch 失败由同步协调器恢复，仅记录控制台信息。
 - 仅显示可见性等非源码语义变化不进入 reconciler；仍调用 draft freshness 同步，避免保留缺失或过期草稿。MJCF reconciliation 使用完整文件库解析 `<attach>`，并采用与生产导入相同的资源路径规范化。窄 patch 无法覆盖共享 geom 时可继续尝试 entity/section，但每个候选必须通过完整语义校验；原始文件库不可变。
 - 显式 MJCF 模型下载采用资源准备与惯性推算后的 compiler/default/asset/worldbody sections，并保留源 option/custom 等非模型元数据。源码解析快照相等不能证明导出物理参数相等：缺省惯性与全零占位解析后相同，仍必须应用生成结果，避免恢复无效零惯性。
+- MJCF ZIP 按标签及出现顺序匹配重复的模型段。源文件中兼作显示和碰撞的 geom 在形状与位姿仍一致、无网格拆分且无需独立碰撞组推算惯量时只写一次。地面保留无限范围与网格间距，材质保留显式为零的反射率等参数。
+- 执行器默认采用“自动”。导入 MJCF 时保留关节执行器的顺序、类型和参数，无执行器的关节保持被动。其他格式默认生成位置执行器。显式选择位置、速度或电机可重新生成，关闭“包含执行器”可省略执行器段。
 - MJCF 场景的无惯性 `world` 根直接写入 worldbody，保留其地面和 site；自由关节家具继续作为顶层 body。显式网格导出为同名不同路径的资源分配无冲突目录，XML 和打包 worker 复用同一映射，不能靠 basename 选取资产。
 - 拼接 MJCF 的显式导出通过 `buildAssemblyExportProjection` 携带只属于导出副本的 `frameLinkIds`：系统场景根、组件/整体变换包装层，以及投影前识别的零惯性 source `world`，以 `<frame>` 保留坐标变换，不参与质量估算。身份来自 projection 映射，不能凭 `__assembly_*` 等名称删除用户连杆。浮动基座逐个作用于穿过这些 frame 后的顶层物理 body，保留已有 freejoint；固定拼接共享一个浮动根，未连接组件各自浮动。被 fixed 闭环引用的 frame 另保留静态 body 锚点；重新定根留下的空 source-world 叶节点仅在连接关节为冗余 freejoint 时省略，其他运动关节或有实际内容时明确报错。
 - `frameLinkIds` 不写回 canonical workspace，也不改变合并源码的只读策略；真实运动 body 缺失碰撞几何/惯性仍走原校验。邻近回归为 `src/core/parsers/mjcf/mjcfAssemblyExport.test.ts`。

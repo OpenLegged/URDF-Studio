@@ -144,6 +144,7 @@ export function buildCanonicalMjcfAuthoredMaterials({
     ...(materialName ? { name: materialName } : {}),
     ...(sharedColor ? { color: sharedColor } : {}),
     ...(sharedColorRgba ? { colorRgba: sharedColorRgba } : {}),
+    ...(Number.isFinite(material?.specular) ? { mjcfSpecular: material?.specular } : {}),
     ...(Number.isFinite(material?.shininess)
       ? { roughness: Math.max(0, Math.min(1, 1 - Number(material!.shininess))) }
       : {}),
@@ -168,7 +169,7 @@ export function buildCanonicalMjcfAuthoredMaterials({
   }
 
   const texturePath = texture?.file;
-  if (!sharedColor && !texturePath) {
+  if (!sharedColor && !texturePath && !material) {
     return undefined;
   }
 

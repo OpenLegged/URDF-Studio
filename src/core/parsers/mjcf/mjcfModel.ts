@@ -1,3 +1,4 @@
+import { MJCF_CONTACT_ATTRIBUTES } from '@/types/geometry';
 import * as THREE from 'three';
 import type { RobotImportRecoveryDiagnostic } from '@/types';
 import {
@@ -31,6 +32,7 @@ import { parseMJCFModelLightAttributes, type MJCFModelLight } from './mjcfLight'
 export type { MJCFModelLight } from './mjcfLight';
 
 export interface MJCFModelGeom {
+  contactAttributes?: Record<string, string>;
   name?: string;
   sourceName?: string;
   className?: string;
@@ -70,6 +72,7 @@ export interface MJCFModelJoint {
 }
 
 export interface MJCFModelActuator {
+  source?: import('@/types').MjcfJointActuator;
   name: string;
   type: string;
   className?: string;
@@ -635,6 +638,7 @@ function parseActuatorData(
     'adhesion',
   ] as const;
   const actuatorTagSet = new Set<string>(actuatorTags);
+  let order = 0;
   actuatorElements.forEach((actuatorElement) => {
     Array.from(actuatorElement.children).forEach((child) => {
       const actuatorType = child.tagName.toLowerCase();
@@ -658,6 +662,12 @@ function parseActuatorData(
       const forcerange = toOptionalRangeTuple(parseNumbers(actuatorAttrs.forcerange || null));
       const gear = parseNumbers(actuatorAttrs.gear || null);
       const actuator: MJCFModelActuator = {
+        source: {
+          order: order++,
+          type: actuatorType,
+          attributes: Object.fromEntries(Object.entries(actuatorAttrs)
+            .filter(([key]) => key !== 'class' && key !== 'joint')),
+        },
         name:
           child.getAttribute('name') ||
           actuatorAttrs.name ||
@@ -1331,6 +1341,8 @@ function parseGeomElement(
     sourceName: sourceGeomName,
     className: geomClassQName?.split('/').pop() || geomElement.getAttribute('class') || undefined,
     classQName: geomClassQName,
+    contactAttributes: Object.fromEntries(Object.entries(geomAttrs).filter(([key]) =>
+      MJCF_CONTACT_ATTRIBUTES.has(key))),
     type: geomType,
     size,
     mesh: meshName,

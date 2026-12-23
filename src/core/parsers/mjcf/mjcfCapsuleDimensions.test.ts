@@ -47,7 +47,7 @@ test('MJCF capsule zero straight length survives generation and reimport', () =>
   const source = generateMujocoXML(robot, { preserveNumericPrecision: true });
   const document = new DOMParser().parseFromString(source, 'text/xml');
   const geoms = [...document.querySelectorAll('geom[type="capsule"]')];
-  assert.equal(geoms.length, 2);
+  assert.equal(geoms.length, 1);
   geoms.forEach((geom) => assert.equal(geom.getAttribute('size'), '0.08 0'));
   const reimported = parseMJCF(source);
   assert.ok(reimported);

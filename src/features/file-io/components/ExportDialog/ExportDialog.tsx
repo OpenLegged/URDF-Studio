@@ -169,6 +169,7 @@ export const ExportDialog: React.FC<ExportDialogProps> = ({
   }, []);
 
   const actuatorTypeOptions = [
+    { value: 'auto', label: t.exportActuatorAuto },
     { value: 'position', label: t.exportActuatorPosition },
     { value: 'velocity', label: t.exportActuatorVelocity },
     { value: 'motor', label: t.exportActuatorMotor },
