@@ -774,6 +774,37 @@ test('loadMJCFToThreeJS warns and skips missing mesh assets instead of rejecting
   assert.equal(getParsedMJCFModelCacheSize(), 0);
 });
 
+test('loadMJCFToThreeJS skips collinear inline meshes and renders subsequent geoms', async (t) => {
+  installDomGlobals();
+  clearParsedMJCFModelCache();
+  const warn = t.mock.method(console, 'warn', () => {});
+
+  const root = await loadMJCFToThreeJS(
+    `
+      <mujoco model="collinear-inline-meshes">
+        <asset>
+          <mesh name="line3" vertex="0 0 0  1 0 0  2 0 0" />
+          <mesh name="line4" vertex="0 0 0  1 0 0  2 0 0  3 0 0" />
+        </asset>
+        <worldbody>
+          <body name="base_link">
+            <geom type="mesh" mesh="line3" />
+            <geom type="mesh" mesh="line4" />
+            <geom type="box" size="1 1 1" />
+          </body>
+        </worldbody>
+      </mujoco>
+    `,
+    {},
+  );
+
+  const meshes = root.getObjectsByProperty('isMesh', true);
+  assert.ok(meshes.some((mesh) => mesh instanceof THREE.Mesh && mesh.geometry instanceof THREE.BoxGeometry));
+  for (const name of ['line3', 'line4']) {
+    assert.ok(warn.mock.calls.some(({ arguments: args }) => String(args[0]).includes(name)));
+  }
+});
+
 test('loadMJCFToThreeJS renders inline vertex mesh assets without external files', async () => {
   installDomGlobals();
   clearParsedMJCFModelCache();

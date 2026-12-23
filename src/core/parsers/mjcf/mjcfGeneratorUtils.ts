@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import type { RobotState, UrdfLink, UrdfMjcfSite, MjcfBuiltinTexture } from '@/types';
 import type { ColorRgbaTuple } from '@/core/utils/color';
 
-export type MjcfActuatorType = 'position' | 'velocity' | 'motor';
+export type MjcfActuatorType = 'auto' | 'position' | 'velocity' | 'motor';
 
 export interface MjcfVisualMeshVariant {
   meshPath: string;
@@ -13,6 +13,8 @@ export interface MjcfVisualMeshVariant {
 }
 
 export interface MujocoExportOptions {
+  /** Known coordinate frames from workspace projection, not physical bodies. */
+  frameLinkIds?: ReadonlySet<string>;
   massMode?: 'auto' | 'recompute';
   densityKgM3?: number;
   collisionVolumes?: ReadonlyMap<string, readonly number[]>;

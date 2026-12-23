@@ -67,6 +67,12 @@ import { serializeMjcfBuiltinTexture } from './mjcfBuiltinTextureExport';
 
 export type { MjcfActuatorType, MjcfVisualMeshVariant, MujocoExportOptions };
 
+function renderAttributes(attributes: Record<string, string>): string {
+  return Object.entries(attributes)
+    .filter(([key]) => /^[a-z][a-z0-9_]*$/.test(key))
+    .map(([key, value]) => ` ${key}="${escapeXmlAttribute(value)}"`).join('');
+}
+
 export const generateMujocoXML = (robot: RobotState, options: MujocoExportOptions = {}): string => {
   const {
     formatScalar, formatShape, formatInertiaScalar, formatColorScalar, vecStr,
@@ -82,7 +88,9 @@ export const generateMujocoXML = (robot: RobotState, options: MujocoExportOption
     (meshdir.includes('meshes') ? meshdir.replace(/meshes\/?$/, 'textures/') : '../textures/');
   const addFloatBase = options.addFloatBase ?? false;
   const includeActuators = options.includeActuators ?? true;
-  const actuatorType = options.actuatorType ?? 'position';
+  const actuatorType = options.actuatorType ?? 'auto';
+  const preserveActuators = actuatorType === 'auto' &&
+    Object.values(joints).some((joint) => joint.mjcfActuators !== undefined);
   const includeSceneHelpers = options.includeSceneHelpers ?? false;
   const meshPathOverrides = options.meshPathOverrides;
   const visualMeshVariants = options.visualMeshVariants;
@@ -659,6 +667,14 @@ export const generateMujocoXML = (robot: RobotState, options: MujocoExportOption
       }
 
       const pbr = entry.bodyIndex === null ? resolveLinkMaterialPbr(link) : {};
+      const authoredMaterial = getGeometryAuthoredMaterials(entry.geometry)[0];
+      if (authoredMaterial?.name && robot.inspectionContext?.sourceFormat === 'mjcf') {
+        // An omitted MJCF specular uses MuJoCo's default, not the URDF matte fallback.
+        pbr.specular = authoredMaterial.mjcfSpecular ?? 0.5;
+      }
+      if (Number.isFinite(authoredMaterial?.metalness)) pbr.reflectance = authoredMaterial.metalness;
+      if (Number.isFinite(authoredMaterial?.roughness)) pbr.shininess = 1 - authoredMaterial.roughness!;
+      if (Number.isFinite(authoredMaterial?.emissiveIntensity)) pbr.emission = authoredMaterial.emissiveIntensity;
       const cubeTextureFacePaths = boxFacePalette.map((faceEntry) =>
         resolveExportTexturePath(faceEntry.material.texture || ''),
       );
@@ -695,7 +711,6 @@ export const generateMujocoXML = (robot: RobotState, options: MujocoExportOption
       }
 
       const materialName = buildVisualMaterialAssetName(link, entry.objectIndex);
-      const authoredMaterial = getGeometryAuthoredMaterials(entry.geometry)[0];
       visualMaterialAssets.set(visualKey, {
         visualKey,
         linkId,
@@ -819,6 +834,12 @@ export const generateMujocoXML = (robot: RobotState, options: MujocoExportOption
       || Object.values(link.inertial?.inertia ?? {}).some((value) => value !== 0);
     const hasParent = Object.values(joints).some((joint) => joint.childLinkId === linkId);
     return !hasInertialData && !hasParent;
+  };
+
+  const getExportedBodyName = (linkId: string): string => {
+    if (linkId === rootLinkId && isSyntheticWorldRoot(linkId)) return 'world';
+    const link = links[linkId];
+    return (link.name || link.id).trim().toLowerCase() === 'world' ? 'world_link' : link.name;
   };
 
   const needsBalanceInertia = Object.values(links).some((link) => hasInvalidMujocoInertia(link));
@@ -956,7 +977,7 @@ export const generateMujocoXML = (robot: RobotState, options: MujocoExportOption
       // followed by the relative body2 orientation (MuJoCo quaternion wxyz).
       const relativePose = `${vecStr(constraint.anchorLocalA)} ${[quaternion.w, quaternion.x, quaternion.y, quaternion.z].map(formatScalar).join(' ')}`;
       equalityLines.push(
-        `    <weld name="${escapeXmlAttribute(constraint.id)}" body1="${escapeXmlAttribute(linkA.name)}" body2="${escapeXmlAttribute(linkB.name)}" anchor="${vecStr(constraint.anchorLocalB)}" relpose="${relativePose}" />`,
+        `    <weld name="${escapeXmlAttribute(constraint.id)}" body1="${escapeXmlAttribute(getExportedBodyName(linkAId))}" body2="${escapeXmlAttribute(getExportedBodyName(linkBId))}" anchor="${vecStr(constraint.anchorLocalB)}" relpose="${relativePose}" />`,
       );
       return;
     }
@@ -967,7 +988,7 @@ export const generateMujocoXML = (robot: RobotState, options: MujocoExportOption
     }
     if (constraint.type === 'connect' || constraint.type === 'joint') {
       equalityLines.push(
-        `    <connect name="${escapeXmlAttribute(constraint.id)}" body1="${escapeXmlAttribute(linkA.name)}" body2="${escapeXmlAttribute(linkB.name)}" anchor="${vecStr(constraint.anchorLocalA)}" />`,
+        `    <connect name="${escapeXmlAttribute(constraint.id)}" body1="${escapeXmlAttribute(getExportedBodyName(linkAId))}" body2="${escapeXmlAttribute(getExportedBodyName(linkBId))}" anchor="${vecStr(constraint.anchorLocalA)}" />`,
       );
       return;
     }
@@ -1137,9 +1158,9 @@ export const generateMujocoXML = (robot: RobotState, options: MujocoExportOption
   const buildBody = (
     linkId: string,
     indent: string,
-    path = new Set<string>(),
-    inWorldBody = false,
+    context: { path?: ReadonlySet<string>; inWorldBody?: boolean; parentIsWorld?: boolean } = {},
   ) => {
+    const { path = new Set<string>(), inWorldBody = false, parentIsWorld = true } = context;
     const link = links[linkId];
     if (!link) return '';
 
@@ -1153,6 +1174,21 @@ export const generateMujocoXML = (robot: RobotState, options: MujocoExportOption
 
     // Find the joint that connects to this link (if not root)
     const parentJoint = Object.values(joints).find((j) => j.childLinkId === linkId);
+    const isFrame = options.frameLinkIds?.has(linkId) === true;
+    const isCoordinateFrame = inWorldBody || isFrame;
+    const hasMovingJoint = parentJoint && parentJoint.type !== JointType.FIXED;
+    const addRootFreeJoint = addFloatBase && parentIsWorld && !isCoordinateFrame && !hasMovingJoint;
+    if (isFrame && hasMovingJoint) {
+      // Rerooting a floating component can leave its empty source-world leaf
+      // behind a reversed free joint. That leaf carries no physical content.
+      const emptyWorldLeaf = !Object.values(joints).some((joint) => joint.parentLinkId === linkId)
+        && getVisualGeometryEntries(link).length === 0 && mjcfCollisionGeometries(link).length === 0
+        && !link.mjcfSites?.length && !generatedSitesByLink.has(linkId)
+        && !robot.closedLoopConstraints?.some((constraint) =>
+          constraint.linkAId === linkId || constraint.linkBId === linkId);
+      if (emptyWorldLeaf && parentJoint.type === JointType.FLOATING) return '';
+      throw new Error(`[MJCF export] Coordinate frame "${link.name}" has a moving joint and cannot be flattened.`);
+    }
 
     // Body transforms should preserve the imported chain exactly. Root bodies
     // stay at the world origin unless the source state encodes an explicit
@@ -1165,13 +1201,22 @@ export const generateMujocoXML = (robot: RobotState, options: MujocoExportOption
       bodyRotation = parentJoint.origin.rpy;
     }
 
-    const bodyName =
-      (link.name || link.id).trim().toLowerCase() === 'world' ? 'world_link' : link.name;
+    const bodyName = getExportedBodyName(linkId);
+    const element = isFrame ? 'frame' : 'body';
+    // MJCF frames compose their transforms into children without creating a
+    // physical body. Free joints below top-level frames remain world children.
     let bodyXml = inWorldBody ? ''
-      : `${indent}<body name="${escapeXmlAttribute(bodyName)}" pos="${pos}"${quatAttr(bodyRotation)}>\n`;
+      : `${indent}<${element} name="${escapeXmlAttribute(bodyName)}" pos="${pos}"${quatAttr(bodyRotation)}>\n`;
+    if (isFrame && robot.closedLoopConstraints?.some((constraint) =>
+      constraint.linkAId === linkId || constraint.linkBId === linkId)) {
+      // Retain a static named anchor for equality constraints referencing the
+      // source world, without making its children descend from a dummy body.
+      bodyXml += `${indent}  <body name="${escapeXmlAttribute(bodyName)}"/>\n`;
+    }
+    if (addRootFreeJoint) bodyXml += `${indent}  <freejoint/>\n`;
 
     // 1. Joint Definition (inside the body it belongs to)
-    if (parentJoint && parentJoint.type !== JointType.FIXED) {
+    if (!isCoordinateFrame && parentJoint && parentJoint.type !== JointType.FIXED) {
       if (parentJoint.type === JointType.FLOATING) {
         bodyXml += `${indent}  <freejoint name="${parentJoint.name}"/>\n`;
       } else if (parentJoint.type === JointType.PLANAR) {
@@ -1219,15 +1264,16 @@ export const generateMujocoXML = (robot: RobotState, options: MujocoExportOption
             ? ` armature="${formatScalar(armature as number)}"`
             : '';
 
-        bodyXml += `${indent}  <joint name="${parentJoint.name}" type="${jType}"${axisStr}${limitedStr}${limitStr}${referencePositionStr}${armatureStr} damping="${formatScalar(parentJoint.dynamics.damping)}" frictionloss="${formatScalar(parentJoint.dynamics.friction)}"${Number.isFinite(parentJoint.dynamics.stiffness) && (parentJoint.dynamics.stiffness ?? 0) !== 0 ? ` stiffness="${formatScalar(parentJoint.dynamics.stiffness!)}"` : ''}/>\n`;
+        const forceRange = parentJoint.mjcfActuatorForceRange;
+        const forceAttrs = forceRange ? ` actuatorfrclimited="true" actuatorfrcrange="${forceRange.map(formatScalar).join(' ')}"` : '';
+        bodyXml += `${indent}  <joint name="${parentJoint.name}" type="${jType}"${forceAttrs}${axisStr}${limitedStr}${limitStr}${referencePositionStr}${armatureStr} damping="${formatScalar(parentJoint.dynamics.damping)}" frictionloss="${formatScalar(parentJoint.dynamics.friction)}"${Number.isFinite(parentJoint.dynamics.stiffness) && (parentJoint.dynamics.stiffness ?? 0) !== 0 ? ` stiffness="${formatScalar(parentJoint.dynamics.stiffness!)}"` : ''}/>\n`;
       }
     }
 
     const collisionGeoms = mjcfCollisionGeometries(link);
-    const inferInertia = !options.preserveInertialData && (needsMjcfInertiaInference(link)
+    const inferInertia = !isCoordinateFrame && !options.preserveInertialData && (needsMjcfInertiaInference(link)
       || (options.massMode === 'recompute' && collisionGeoms.length > 0));
-    const moving = (parentJoint && parentJoint.type !== JointType.FIXED)
-      || (!inWorldBody && linkId === rootLinkId && addFloatBase);
+    const moving = !isCoordinateFrame && (hasMovingJoint || addRootFreeJoint);
     if (!options.preserveInertialData && (inferInertia || options.massMode === 'recompute') && moving && collisionGeoms.length === 0) {
       throw new Error(`[MJCF export] ${link.name}: missing collision geometry for mass/inertia estimation. Add collision shapes in the model editor.`);
     }
@@ -1236,7 +1282,7 @@ export const generateMujocoXML = (robot: RobotState, options: MujocoExportOption
     // 2. Inertial
     // An explicit all-zero placeholder disables MuJoCo's automatic inference.
     // Omit only missing data; preserve authored nonzero parameters, including errors.
-    if (!inWorldBody && link.inertial && !inferInertia) {
+    if (!isCoordinateFrame && link.inertial && !inferInertia) {
       const inertialOrigin = link.inertial.origin || {
         xyz: { x: 0, y: 0, z: 0 },
         rpy: { r: 0, p: 0, y: 0 },
@@ -1266,6 +1312,7 @@ export const generateMujocoXML = (robot: RobotState, options: MujocoExportOption
       bodyXml += renderMjcfSite(site, `${indent}  `);
     });
 
+    const sharedCollisions = new Set<number>();
     // 3. Visual Geom
     // Offset visual geom by its origin
     getVisualGeometryEntries(link).forEach((visualEntry) => {
@@ -1282,15 +1329,29 @@ export const generateMujocoXML = (robot: RobotState, options: MujocoExportOption
       const meshVariants =
         v.type === GeometryType.MESH ? resolveVisualMeshVariants(v.meshPath) : undefined;
 
+      // Only recombine an imported pair while both shapes still coincide.
+      // Inferred inertia requires a dedicated group-3 collision.
+      const sharedIndex = v.mjcfSharedContact && !options.preserveInertialData && !inferInertia && !meshVariants?.length
+        ? collisionGeoms.findIndex((c, index) => !sharedCollisions.has(index)
+          && v.name && c.name === v.name && c.type === v.type && c.meshPath === v.meshPath
+          && c.assetRef === v.assetRef && JSON.stringify(c.dimensions) === JSON.stringify(v.dimensions)
+          && JSON.stringify(c.origin) === JSON.stringify(v.origin))
+        : -1;
+      if (sharedIndex >= 0) sharedCollisions.add(sharedIndex);
+
       const buildVisualGeomAttrs = (
         meshPathOverride?: string,
         materialNameOverride?: string,
         rgbaOverride: string = defaultVisualRgba,
       ) => {
-        let vGeomAttrs = `pos="${vPos}"${quatAttr(v.origin?.rpy)} group="1" contype="0" conaffinity="0"`;
-        // Prefer collision volume, without counting visual copies/material splits twice.
-        // The compiler uses collision group 3; visuals never contribute to inferred mass.
-        if (collisionGeoms.length > 0) vGeomAttrs += ` mass="0"`;
+        let vGeomAttrs = `pos="${vPos}"${quatAttr(v.origin?.rpy)}`;
+        if (sharedIndex >= 0 && v.mjcfSharedContact && v.name) {
+          const geomName = allocateGeomName(v.name, link.name || link.id);
+          vGeomAttrs += ` name="${escapeXmlAttribute(geomName)}"${renderAttributes(v.mjcfSharedContact)}`;
+        } else {
+          vGeomAttrs += ' group="1" contype="0" conaffinity="0"';
+          if (collisionGeoms.length > 0) vGeomAttrs += ' mass="0"';
+        }
         if (materialNameOverride) {
           vGeomAttrs += ` material="${materialNameOverride}"`;
         } else {
@@ -1300,7 +1361,11 @@ export const generateMujocoXML = (robot: RobotState, options: MujocoExportOption
         if (v.type === GeometryType.BOX) {
           vGeomAttrs += ` type="box" size="${formatScalar(v.dimensions.x / 2)} ${formatScalar(v.dimensions.y / 2)} ${formatScalar(v.dimensions.z / 2)}"`;
         } else if (v.type === GeometryType.PLANE) {
-          vGeomAttrs += ` type="plane" size="${formatShape(v.dimensions.x / 2)} ${formatShape(v.dimensions.y / 2)} 0.1"`;
+          const plane = v.mjcfPlaneSize;
+          // The editor displays infinite planes with a finite two-metre proxy.
+          const x = plane?.[0] === 0 && v.dimensions.x === 2 ? 0 : v.dimensions.x / 2;
+          const y = plane?.[1] === 0 && v.dimensions.y === 2 ? 0 : v.dimensions.y / 2;
+          vGeomAttrs += ` type="plane" size="${formatShape(x)} ${formatShape(y)} ${formatShape(plane?.[2] ?? 0.1)}"`;
         } else if (v.type === GeometryType.CYLINDER) {
           vGeomAttrs += ` type="cylinder" size="${formatShape(v.dimensions.x)} ${formatShape(v.dimensions.y / 2)}"`;
         } else if (v.type === GeometryType.SPHERE) {
@@ -1385,6 +1450,7 @@ export const generateMujocoXML = (robot: RobotState, options: MujocoExportOption
     // loader can classify them as collision-only and keep them hidden unless
     // collision display is explicitly enabled.
     collisionGeoms.forEach((c, collisionIndex) => {
+      if (sharedCollisions.has(collisionIndex)) return;
       let cPos = '0 0 0';
       if (c.origin) {
         cPos = vecStr(c.origin.xyz);
@@ -1460,10 +1526,12 @@ export const generateMujocoXML = (robot: RobotState, options: MujocoExportOption
     // 5. Recursively add children
     const childJoints = Object.values(joints).filter((j) => j.parentLinkId === linkId);
     childJoints.forEach((childJoint) => {
-      bodyXml += buildBody(childJoint.childLinkId, indent + '  ', nextPath);
+      bodyXml += buildBody(childJoint.childLinkId, indent + '  ', {
+        path: nextPath, parentIsWorld: parentIsWorld && isCoordinateFrame,
+      });
     });
 
-    if (!inWorldBody) bodyXml += `${indent}</body>\n`;
+    if (!inWorldBody) bodyXml += `${indent}</${element}>\n`;
     return bodyXml;
   };
 
@@ -1472,29 +1540,10 @@ export const generateMujocoXML = (robot: RobotState, options: MujocoExportOption
       return buildBody(rootLinkId, '    ');
     }
 
-    return buildBody(rootLinkId, '  ', new Set<string>(), true);
+    return buildBody(rootLinkId, '  ', { inWorldBody: true });
   };
 
-  const injectFreeJoint = (bodyXml: string): string => {
-    const firstBody = bodyXml.indexOf('<body ');
-    if (firstBody === -1) return bodyXml;
-    const firstNewline = bodyXml.indexOf('\n', firstBody);
-    if (firstNewline === -1) {
-      return bodyXml;
-    }
-
-    return (
-      bodyXml.slice(0, firstNewline + 1) + '      <freejoint/>\n' + bodyXml.slice(firstNewline + 1)
-    );
-  };
-
-  const rootBodyXml = emitRootBodies();
-  const rootBodyAlreadyHasFreeJoint = /<freejoint\b/.test(rootBodyXml);
-  if (addFloatBase && !rootBodyAlreadyHasFreeJoint) {
-    xml += injectFreeJoint(rootBodyXml);
-  } else {
-    xml += rootBodyXml;
-  }
+  xml += emitRootBodies();
 
   xml += `  </worldbody>\n`;
 
@@ -1515,7 +1564,21 @@ export const generateMujocoXML = (robot: RobotState, options: MujocoExportOption
   }
 
   // Actuators (conditional)
-  if (includeActuators && actuatorType !== 'motor') {
+  if (includeActuators && preserveActuators) {
+    const actuators = Object.values(joints)
+      .filter((joint) => joint.type !== JointType.FIXED)
+      .flatMap((joint) => (joint.mjcfActuators ?? []).map((actuator) => ({ joint, actuator })))
+      .sort((a, b) => a.actuator.order - b.actuator.order);
+    if (actuators.length) {
+      xml += '  <actuator>\n';
+      for (const { joint, actuator } of actuators) {
+        if (!/^[a-z]+$/.test(actuator.type)) throw new Error('Invalid MJCF actuator type');
+        const attrs = renderAttributes({ ...actuator.attributes, joint: joint.name });
+        xml += `    <${actuator.type}${attrs} />\n`;
+      }
+      xml += '  </actuator>\n';
+    }
+  } else if (includeActuators && actuatorType !== 'motor') {
     xml += `  <actuator>\n`;
     Object.values(joints).forEach((j) => {
       if (
@@ -1535,7 +1598,7 @@ export const generateMujocoXML = (robot: RobotState, options: MujocoExportOption
             ? ` forcelimited="true" forcerange="${formatScalar(-effortLimit)} ${formatScalar(effortLimit)}"`
             : '';
 
-        if (actuatorType === 'position') {
+        if (actuatorType === 'position' || actuatorType === 'auto') {
           xml += `    <position name="${j.name}_servo" joint="${j.name}" kp="${formatScalar(kp)}"${forceRangeStr} />\n`;
         } else if (actuatorType === 'velocity') {
           xml += `    <velocity name="${j.name}_vel" joint="${j.name}" kv="${formatScalar(kv)}"${forceRangeStr} />\n`;

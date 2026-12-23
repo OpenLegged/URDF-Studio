@@ -83,6 +83,7 @@
 - `WorkspaceCanvas.tsx`：应用层 re-export；底层 runtime 在 `shared/components/3d/workspace/*`
 - `AppLayoutOverlays.tsx` + `utils/overlayLoaders.ts`：懒加载业务浮层
 - `SnapshotDialog.tsx`：统一快照导出与预览弹层
+- 快照 session 同时冻结相机与 canonical scene placement，保留整体位姿、单组件位姿及多组件根关节；预览的可见性副本与 placement 共用同一 `RobotData`。只读预览禁用交互与 workspace mutation，但不得因此移除渲染位姿；文件库源码预览仍使用自身坐标系。
 - `unified-viewer/*`：统一 viewer 的 scene root、overlay、derived state、mode module loader
 
 ### 关键 hooks
@@ -101,7 +102,12 @@
 - `canPreserveGeometryInSource` 同时保护主/附加 visual 和 collision：不能把格式导出的包围盒、空几何或忽略几何等近似结果写成当前模型的源码。源码同步、AI 对比与 `.usp` 可选产物共用该检查；AI 对比只复用语义 hash 匹配的源码草稿。局部源码 patch 失败由同步协调器恢复，仅记录控制台信息。
 - 仅显示可见性等非源码语义变化不进入 reconciler；仍调用 draft freshness 同步，避免保留缺失或过期草稿。MJCF reconciliation 使用完整文件库解析 `<attach>`，并采用与生产导入相同的资源路径规范化。窄 patch 无法覆盖共享 geom 时可继续尝试 entity/section，但每个候选必须通过完整语义校验；原始文件库不可变。
 - 显式 MJCF 模型下载采用资源准备与惯性推算后的 compiler/default/asset/worldbody sections，并保留源 option/custom 等非模型元数据。源码解析快照相等不能证明导出物理参数相等：缺省惯性与全零占位解析后相同，仍必须应用生成结果，避免恢复无效零惯性。
+- MJCF ZIP 按标签及出现顺序匹配重复的模型段。源文件中兼作显示和碰撞的 geom 在形状与位姿仍一致、无网格拆分且无需独立碰撞组推算惯量时只写一次。地面保留无限范围与网格间距，材质保留显式为零的反射率等参数。
+- 执行器默认采用“自动”。导入 MJCF 时保留关节执行器的顺序、类型和参数，无执行器的关节保持被动。其他格式默认生成位置执行器。显式选择位置、速度或电机可重新生成，关闭“包含执行器”可省略执行器段。
 - MJCF 场景的无惯性 `world` 根直接写入 worldbody，保留其地面和 site；自由关节家具继续作为顶层 body。显式网格导出为同名不同路径的资源分配无冲突目录，XML 和打包 worker 复用同一映射，不能靠 basename 选取资产。
+- 拼接 MJCF 的显式导出通过 `buildAssemblyExportProjection` 携带只属于导出副本的 `frameLinkIds`：系统场景根、组件/整体变换包装层，以及投影前识别的零惯性 source `world`，以 `<frame>` 保留坐标变换，不参与质量估算。身份来自 projection 映射，不能凭 `__assembly_*` 等名称删除用户连杆。浮动基座逐个作用于穿过这些 frame 后的顶层物理 body，保留已有 freejoint；固定拼接共享一个浮动根，未连接组件各自浮动。被 fixed 闭环引用的 frame 另保留静态 body 锚点；重新定根留下的空 source-world 叶节点仅在连接关节为冗余 freejoint 时省略，其他运动关节或有实际内容时明确报错。
+- `frameLinkIds` 不写回 canonical workspace，也不改变合并源码的只读策略；真实运动 body 缺失碰撞几何/惯性仍走原校验。邻近回归为 `src/core/parsers/mjcf/mjcfAssemblyExport.test.ts`。
+- `weld` / `connect` 的 body 引用与 body/frame 锚点共用导出名称。单组件变换后的 source `world` 引用其 `world_link` 锚点；只有直接写入 worldbody 的根才引用全局 `world`，避免闭环将已摆放的组件拉回全局原点。
 - MJCF 内部生成草稿保留完整 mesh/texture 路径，不使用导出包的目录重排规则。无法原位修改的挂接子实体会展开到组件私有草稿；`.usp` 重开保留 canonical freshness 与源码语义校验；回归同时检查草稿资源引用及包内资产字节，不能仅凭资产存在判定草稿有效。
 - URDF / Xacro / MJCF / SDF 编辑源码通过 `generateEditableRobotSource` 启用 `preserveNumericPrecision`，数值按可恢复 JavaScript `number` 的十进制写入；限位、惯量、几何、颜色、tendon 等局部 patch 同样避免小数位截断。应用的文件、项目、组件和骨架导出也保留数值精度；独立 generator 默认格式化保持兼容。连续编辑仍校验源码与模型的一致性：MJCF 四元数/RPY 与 degree 限位仅接受精确值或确定的序列化往返结果，SDF 保留源版本并处理旧版世界坐标表示；真实的过期值和不可表示变更继续拒绝。可恢复的源码回退只记录 `console.info`。
 - USD 文本保留数值有效位，颜色不再吸附到邻近灰色或 0/1；几何哈希只定位候选，去重还必须精确比较顶点、索引、法线与 UV。微小差异不能作为重复材质或网格合并；transform、动力学和 root 惯量也不能因 epsilon 判断被省略。目标格式的 float 类型和网格已有 Float32 精度限制仍然适用。
@@ -183,6 +189,10 @@ infra（URL 参数解析、BroadcastChannel 已有-tab 认领、并发下载与�
 - 并行下载由 `REMOTE_IMPORT_DOWNLOAD_CONCURRENCY`（8）限流的 worker pool 调度，不用
   `Promise.all(files.map(...))` 一次性发起全部请求（资产最多含 2000 文件，避免压垮浏览器与
   对象存储）；按原始 index 写回 `downloadedFiles`，保证 `webkitRelativePath` 顺序与文件列表一致
+- 预签名文件下载以 `cache: 'no-store'` 绕过 HTTP 缓存：预签名 URL 按秒签名，同一文件（如
+  `thumbnail.png`）会在同一秒内被来源页以不带 `Origin` 的 `<img>` 先加载并缓存，对象存储对无
+  `Origin` 的请求不回 `Access-Control-Allow-Origin` 且无 `Vary: Origin`，cors `fetch` 命中那份
+  缓存会被 CORS 拒绝并导致整个导入失败
 - 大小上限三道校验：`MAX_REMOTE_IMPORT_FILE_COUNT` = 2000（文件数）、
   `MAX_REMOTE_IMPORT_TOTAL_BYTES` = 512MB（累计）、`MAX_REMOTE_IMPORT_SINGLE_FILE_BYTES`
   = 512MB（单文件）；并行下载下累计字节检查为 best-effort，循环外对总量再做一次确定性兜底
@@ -266,6 +276,10 @@ JPEG 内容误标为 PNG 时生成真实 PNG，不改写源文件。其他格式
 估算密度或开启“忽略原参数，重新估算”。此设置独立于固定/可动：固定柜体的内部抽屉也
 需要补齐缺失惯性。模型与 USD/URDF/SDF/Xacro 源资产的场景导出共用 `prepareMjcfExport`。
 完整原生 MJCF 场景仍保留源物理参数，受原生组合契约约束，不自动重写。
+
+属性面板修改质量时的“按质量比例缩放”仅按新旧质量比缩放已有惯量，不按几何重新计算。
+原质量不大于零或惯量分量缺失/非有限时，该选项禁用并始终显示原因；用户仍可选择保留
+当前惯量并确认质量修改。中英文提示与 `LinkProperties.test.tsx` 同步维护。
 
 USD 单资产入口 `prepareUsdSourceExportCacheWithWorker` 通过 editor 的 `usd_hydration` facade
 公开，使用现有 robot-mode USD worker 和 prepared export cache；显式完整加载调用方已校验的

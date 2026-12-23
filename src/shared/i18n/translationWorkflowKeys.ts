@@ -33,6 +33,7 @@ export interface TranslationExportDialogKeys {
   exportFloatBaseDesc: string;
   exportIncludeActuators: string;
   exportActuatorType: string;
+  exportActuatorAuto: string;
   exportActuatorPosition: string;
   exportActuatorVelocity: string;
   exportActuatorMotor: string;

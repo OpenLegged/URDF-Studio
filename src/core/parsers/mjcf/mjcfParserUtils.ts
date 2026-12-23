@@ -25,6 +25,7 @@ export interface MJCFBody {
 }
 
 export interface MJCFGeom {
+  contactAttributes?: Record<string, string>;
   name?: string;
   sourceName?: string;
   className?: string;
@@ -79,6 +80,7 @@ export interface MJCFSite {
 }
 
 export interface MJCFActuator {
+  source?: MJCFModelActuator['source'];
   name: string;
   type: string;
   joint?: string;
@@ -450,6 +452,7 @@ export function toParserBody(sharedBody: MJCFModelBody, settings: MJCFCompilerSe
       pos: geom.pos ? toPositionObject(geom.pos) : undefined,
       quat: toQuatObject(geom.quat),
       fromto: geom.fromto,
+      contactAttributes: geom.contactAttributes,
       contype: geom.contype,
       conaffinity: geom.conaffinity,
       group: geom.group,
@@ -513,6 +516,7 @@ export function toParserActuatorMap(
     actuatorMap.set(
       jointName,
       (actuators || []).map((actuator) => ({
+        source: actuator.source,
         name: actuator.name,
         type: actuator.type,
         joint: actuator.joint,

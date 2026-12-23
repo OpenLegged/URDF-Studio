@@ -69,9 +69,13 @@ features/urdf-viewer/
 - viewer backend / load scene sync 归 `features/urdf-viewer/renderers/`；`shared/components/3d/renderers/` 只保留 STL/OBJ/DAE/GLTF 等纯 mesh renderer 组件
 - 使用 `RobotData`、`WorkspaceSelection` 等共享类型，避免 `any`
 - TransformControls 引用注册必须完整、可追踪
+- 仅同步 IK 代理等状态的 `useFrame` 回调不得使用正优先级：R3F 会因此关闭默认绘制，即使控件已禁用并返回 `null`。正优先级只留给实际调用 `gl.render` 的渲染负责人；验证只读快照时须覆盖没有 viewport gizmo 的画布，避免主视图的额外绘制掩盖问题。
 - Props 与共享类型统一收口到 `types.ts`
 - 可视化扩展通过 `visualizationFactories.ts`
 - 共享关节面板位于 `src/shared/components/Panel/JointsPanel.tsx`
+- 关节面板和 link 拖动共享接受后的交互预览，提交后以 workspace 关节值为准；
+  不缓存原始请求值去覆盖限位或闭环约束计算的结果。数字标签可保留短格式，
+  编辑框保留完整精度，未修改退出或 Escape 取消不提交；滑条松手后对齐实际接受值。
 
 ## 5. Canonical Assembly scene projection
 

@@ -3,6 +3,7 @@ export interface CanonicalRobotNestedValidationIssue {
   message: string;
 }
 
+import { MJCF_CONTACT_ATTRIBUTES } from '@/types/geometry';
 import { normalizeUsdMdlPreset } from '@/core/utils/usdMdlPreset';
 import { USD_MATERIAL_TEXTURE_INPUT_SLOTS } from '@/types/usdMaterial';
 
@@ -12,12 +13,12 @@ const VISUAL_KEYS = new Set([
   'name', 'type', 'dimensions', 'color', 'materialSource', 'authoredMaterials',
   'meshMaterialGroups', 'doubleSided', 'meshPath', 'usdMeshDescriptors', 'submeshName',
   'submeshCenter', 'assetRef', 'mjcfMesh', 'mjcfHfield', 'sdfHeightmap', 'polylinePoints',
-  'polylineHeight', 'origin', 'verbose', 'visible',
+  'mjcfPlaneSize', 'mjcfSharedContact', 'polylineHeight', 'origin', 'verbose', 'visible',
 ]);
 const AUTHORED_MATERIAL_KEYS = new Set([
   'name', 'color', 'colorRgba', 'texture', 'textureRotation', 'opacity', 'roughness',
   'metalness', 'emissive', 'emissiveIntensity', 'alphaTest', 'passes', 'textureRepeat',
-  'mjcfBuiltinTexture', 'mjcfTextureUniform',
+  'mjcfBuiltinTexture', 'mjcfTextureUniform', 'mjcfSpecular',
 ]);
 const MATERIAL_PASS_KEYS = new Set(['texture', 'sceneBlend', 'depthWrite', 'lighting']);
 const MJCF_BUILTIN_TEXTURE_KEYS = new Set([
@@ -348,7 +349,7 @@ function validateAuthoredMaterial(value: unknown, path: string, issues: Issues):
     });
   }
   for (const field of [
-    'textureRotation', 'opacity', 'roughness', 'metalness', 'emissiveIntensity', 'alphaTest',
+    'mjcfSpecular', 'textureRotation', 'opacity', 'roughness', 'metalness', 'emissiveIntensity', 'alphaTest',
   ] as const) {
     optionalFinite(value[field], `${path}.${field}`, issues);
   }
@@ -589,6 +590,20 @@ export function validateCanonicalVisualGeometryNested(
   }
   validateUsdDescriptors(value.usdMeshDescriptors, `${path}.usdMeshDescriptors`, issues);
   optionalBoolean(value.submeshCenter, `${path}.submeshCenter`, issues);
+  if (value.mjcfPlaneSize !== undefined) {
+    finiteArray({ value: value.mjcfPlaneSize, path: `${path}.mjcfPlaneSize`, issues, expectedLength: 3 });
+  }
+  if (value.mjcfSharedContact !== undefined) {
+    const contact = value.mjcfSharedContact;
+    if (!isRecord(contact)) {
+      issue(issues, `${path}.mjcfSharedContact`, 'must be a contact attribute record');
+    } else {
+      allowed(contact, MJCF_CONTACT_ATTRIBUTES, `${path}.mjcfSharedContact`, issues);
+      for (const [key, text] of Object.entries(contact)) {
+        optionalString(text, `${path}.mjcfSharedContact.${key}`, issues);
+      }
+    }
+  }
   validateMjcfMesh(value.mjcfMesh, `${path}.mjcfMesh`, issues);
   validateMjcfHfield(value.mjcfHfield, `${path}.mjcfHfield`, issues);
   validateSdfHeightmap(value.sdfHeightmap, `${path}.sdfHeightmap`, issues);

@@ -128,7 +128,16 @@ export interface UrdfJointUsdPhysicsFrame {
   driveAxes?: Record<string, UrdfJointUsdPhysicsAxisDrive>;
 }
 
+export interface MjcfJointActuator {
+  order: number;
+  type: string;
+  attributes: Record<string, string>;
+}
+
 export interface UrdfJoint {
+  /** Empty for a passive MJCF joint. Undefined for joints from other formats. */
+  mjcfActuators?: MjcfJointActuator[];
+  mjcfActuatorForceRange?: [number, number];
   id: string;
   name: string;
   type: JointType;
