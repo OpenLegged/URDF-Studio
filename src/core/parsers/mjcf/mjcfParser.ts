@@ -265,6 +265,9 @@ function mjcfToRobotState(
           result.dimensions = { x: effectiveSize[0] || 0.1, y: 0, z: 0 };
           break;
         case 'plane':
+          if (effectiveSize.length === 3) {
+            result.mjcfPlaneSize = [effectiveSize[0], effectiveSize[1], effectiveSize[2]];
+          }
           result.dimensions = {
             x: ((effectiveSize[0] ?? 1) || 1) * 2,
             y: ((effectiveSize[1] ?? effectiveSize[0] ?? 1) || 1) * 2,
@@ -393,6 +396,11 @@ function mjcfToRobotState(
     // 2. Pair Visuals and Collisions
     const pairs: MJCFLinkPair[] = [];
     const usedCollisions = new Set<MJCFGeom>();
+    function processVisual(geom: MJCFGeom): UrdfVisual {
+      const visual = processGeometry(geom, linkFrameOffsetLocal);
+      if (collisions.includes(geom)) visual.mjcfSharedContact = geom.contactAttributes ?? {};
+      return visual;
+    }
 
     // Pass 1: Match visuals to collisions (by mesh name match)
     for (const vis of visuals) {
@@ -457,7 +465,7 @@ function mjcfToRobotState(
 
     let visual: UrdfVisual = { ...DEFAULT_LINK.visual };
     if (mainPair.visual) {
-      visual = processGeometry(mainPair.visual, linkFrameOffsetLocal);
+      visual = processVisual(mainPair.visual);
       assignLinkMaterial(mainLinkId, mainPair.visual);
     } else {
       visual.type = GeometryType.NONE;
@@ -610,6 +618,9 @@ function mjcfToRobotState(
         origin: jointOrigin,
         axis: mjcfJoint?.axis || { x: 0, y: 0, z: 1 },
         limit: jointLimit,
+        mjcfActuators: (actuatorMap.get(jointId) ?? []).flatMap((item) => item.source ? [item.source] : []),
+        ...(mjcfJoint?.actuatorForceRange && mjcfJoint.actuatorForceLimited !== false
+          ? { mjcfActuatorForceRange: mjcfJoint.actuatorForceRange } : {}),
         dynamics: {
           ...DEFAULT_JOINT.dynamics,
           damping: mjcfJoint?.damping ?? DEFAULT_JOINT.dynamics.damping,
@@ -658,7 +669,7 @@ function mjcfToRobotState(
       }
 
       if (pair.visual) {
-        const extraVisual = processGeometry(pair.visual, linkFrameOffsetLocal);
+        const extraVisual = processVisual(pair.visual);
         mainLink.visualBodies = [...(mainLink.visualBodies || []), extraVisual];
       }
 

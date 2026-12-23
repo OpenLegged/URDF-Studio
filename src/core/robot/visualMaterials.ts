@@ -150,6 +150,7 @@ export function normalizeAuthoredMaterialEntry(
   const emissiveIntensity = normalizeNonNegativeValue(material.emissiveIntensity);
   const alphaTest = normalizeUnitIntervalValue(material.alphaTest);
   const textureRepeat = normalizeFinitePair(material.textureRepeat);
+  const mjcfSpecular = normalizeUnitIntervalValue(material.mjcfSpecular);
   const mjcfTextureUniform = material.mjcfTextureUniform === true;
   const mjcfBuiltinTexture = normalizeMjcfBuiltinTexture(material.mjcfBuiltinTexture);
   const passes = Array.isArray(material.passes)
@@ -181,6 +182,7 @@ export function normalizeAuthoredMaterialEntry(
     alphaTest === undefined &&
     passes === undefined &&
     textureRepeat === undefined &&
+    mjcfSpecular === undefined &&
     !mjcfTextureUniform &&
     !mjcfBuiltinTexture
   ) {
@@ -201,6 +203,7 @@ export function normalizeAuthoredMaterialEntry(
     ...(alphaTest !== undefined ? { alphaTest } : {}),
     ...(passes !== undefined ? { passes } : {}),
     ...(textureRepeat ? { textureRepeat } : {}),
+    ...(mjcfSpecular !== undefined ? { mjcfSpecular } : {}),
     ...(mjcfTextureUniform ? { mjcfTextureUniform } : {}),
     ...(mjcfBuiltinTexture ? { mjcfBuiltinTexture } : {}),
   };

@@ -36,6 +36,7 @@ export const zhWorkflow: TranslationWorkflowKeys = {
   exportFloatBaseDesc: '在根 body 加 <freejoint/>（四足/人形机器人训练用）',
   exportIncludeActuators: '包含执行器',
   exportActuatorType: '执行器类型',
+  exportActuatorAuto: '自动（保留 MJCF 配置）',
   exportActuatorPosition: '位置',
   exportActuatorVelocity: '速度',
   exportActuatorMotor: '力矩',

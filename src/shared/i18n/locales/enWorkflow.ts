@@ -36,6 +36,7 @@ export const enWorkflow: TranslationWorkflowKeys = {
   exportFloatBaseDesc: 'Add <freejoint/> to root body (for legged/humanoid robots)',
   exportIncludeActuators: 'Include Actuators',
   exportActuatorType: 'Actuator Type',
+  exportActuatorAuto: 'Automatic (preserve MJCF)',
   exportActuatorPosition: 'Position',
   exportActuatorVelocity: 'Velocity',
   exportActuatorMotor: 'Torque',

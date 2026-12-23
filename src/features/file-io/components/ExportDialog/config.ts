@@ -22,7 +22,7 @@ export const DEFAULT_CONFIG: ExportDialogConfig = {
     addFloatBase: false,
     preferSharedMeshReuse: true,
     includeActuators: true,
-    actuatorType: 'position',
+    actuatorType: 'auto',
     includeMeshes: true,
     meshFormat: 'auto',
     compressSTL: false,
