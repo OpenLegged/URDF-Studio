@@ -1,8 +1,14 @@
 import test from 'node:test';
+import { createLink } from '@/core/robot';
+import type { RobotState } from '@/types';
+import { runRobotInspection } from './aiService.ts';
+import { sendConversationTurnStream } from './conversationService.ts';
+import { resolveModificationProposal } from '../utils/resolveModificationProposal.ts';
 import assert from 'node:assert/strict';
 
 import {
   AiBackendRequestError,
+  AiBackendRateLimitError,
   isAiBackendEnabled,
   requestAiBackendContent,
   setAiBackendAuthTokenProvider,
@@ -234,6 +240,141 @@ test('streamAiBackendChat returns the partial reply when aborted', async () => {
           },
         );
         assert.deepEqual(result, { reply: '第一段', status: 'aborted' });
+      },
+    ),
+  );
+});
+
+test('managed generation and inspection localize 429 and legacy 502 without exposing provider details', async () => {
+  await withBackendEnv(async () => {
+    for (const [status, message, seconds] of [
+      [429, 'Too many attempts. Please try again later.', '45'],
+      [502, 'AI request failed: Error code: 429 - PRIVATE', '45'],
+      [502, 'AI request failed: model_rate_limit', 'invalid'],
+    ] as const) {
+      await withFetch(
+        async () =>
+          Response.json(
+            { success: false, message },
+            { status, headers: { 'Retry-After': seconds } },
+          ),
+        async (requests) => {
+          for (const path of ['/generate', '/inspect']) {
+            await assert.rejects(requestAiBackendContent(path, {}), (error: unknown) => {
+              assert.ok(error instanceof AiBackendRateLimitError);
+              assert.equal(error.status, status);
+              assert.equal(error.retryAfter, seconds === '45' ? 45 : undefined);
+              assert.match(error.localizedMessage('zh'), seconds === '45' ? /45 秒/ : /稍后重试/);
+              assert.match(error.localizedMessage('en'), /busy/);
+              assert.doesNotMatch(error.message, /PRIVATE|Too many attempts|model_rate_limit/);
+              return true;
+            });
+          }
+          assert.equal(requests.length, 2);
+        },
+      );
+    }
+  });
+});
+
+test('managed chat retains streamed text and accepts both structured and legacy rate errors', async () => {
+  await withBackendEnv(async () => {
+    for (const error of [
+      { code: 'rate_limit_exceeded', message: 'PRIVATE', retryAfter: 16 },
+      'Error code: 429 - PRIVATE',
+    ]) {
+      await withFetch(
+        async () =>
+          new Response('data: {"delta":"draft"}\n\ndata: ' + JSON.stringify({ error }) + '\n\n'),
+        async () => {
+          await assert.rejects(streamAiBackendChat({}), (failure: unknown) => {
+            assert.ok(failure instanceof AiBackendRateLimitError);
+            assert.equal(failure.partialReply, 'draft');
+            assert.equal(failure.retryAfter, typeof error === 'string' ? undefined : 16);
+            assert.doesNotMatch(failure.localizedMessage('en'), /PRIVATE/);
+            return true;
+          });
+        },
+      );
+    }
+  });
+});
+
+test('unrelated 502 failures and account errors are not model throttling', async () => {
+  await withBackendEnv(async () => {
+    for (const [status, message] of [
+      [502, 'attempt 429 failed'],
+      [401, 'Error code: 429'],
+    ] as const) {
+      await withFetch(
+        async () => Response.json({ message }, { status }),
+        async () => {
+          await assert.rejects(streamAiBackendChat({}), (failure: unknown) => {
+            assert.ok(failure instanceof AiBackendRequestError);
+            assert.ok(!(failure instanceof AiBackendRateLimitError));
+            assert.equal(failure.message, message);
+          assert.doesNotMatch(failure.localizedMessage('zh'), /429|繁忙/);
+            return true;
+          });
+        },
+      );
+    }
+  });
+});
+
+test('managed failures leave the robot unchanged, include a localized wait and retain partial chat', async () => {
+  const robot: RobotState = {
+    name: 'test',
+    rootLinkId: 'base',
+    links: { base: createLink({ id: 'base', name: 'base' }) },
+    joints: {},
+    selection: { type: null, id: null },
+  };
+  const before = structuredClone(robot);
+  const signal = new AbortController().signal;
+  await withBackendEnv(() =>
+    withFetch(
+      async (url) => {
+        if (url.endsWith('/chat'))
+          return new Response(
+            'data: {"delta":"draft"}\n\ndata: {"error":{"code":"rate_limit_exceeded","message":"PRIVATE","retryAfter":23}}\n\n',
+          );
+        return Response.json(
+          { success: false, code: 'model_rate_limit', message: 'PRIVATE' },
+          { status: 429, headers: { 'Retry-After': '23' } },
+        );
+      },
+      async (requests) => {
+        const proposal = await resolveModificationProposal({
+          message: 'rename the base',
+          currentRobot: robot,
+          robotData: robot,
+          motorLibrary: {},
+          lang: 'zh',
+          signal,
+        });
+        assert.equal(proposal.kind, 'no-change');
+        const report = await runRobotInspection(robot, undefined, 'zh', { signal });
+        const chat = await sendConversationTurnStream({
+          lang: 'zh',
+          userMessage: 'describe the base',
+          context: 'robot',
+          mode: 'general',
+          signal,
+        });
+        for (const message of [
+          proposal.explanation,
+          report?.summary,
+          report?.issues[0]?.description,
+          chat.error?.message,
+        ]) {
+          assert.match(message ?? '', /23 秒/);
+          assert.doesNotMatch(message ?? '', /PRIVATE|429/);
+        }
+        assert.equal(chat.status, 'error');
+        assert.equal(chat.reply, 'draft');
+        assert.equal(requests.length, 3);
+        assert.deepEqual(robot, before);
       },
     ),
   );

@@ -23,6 +23,7 @@ import { normalizeAIRobotResponse } from '../utils/normalizeRobotData'
 import { processInspectionResults } from '../utils/processInspectionResults'
 import type { SelectedInspectionProfileMap } from '../utils/inspectionProfileSelection'
 import {
+  AiBackendRequestError,
   isAiBackendAuthError,
   isAiBackendEnabled,
   requestAiBackendContent,
@@ -43,6 +44,7 @@ interface RunRobotInspectionOptions {
 const getAiServiceTexts = (lang: Language) => {
   const t = translations[lang]
   return {
+    lang,
     apiKeyMissing: t.apiKeyMissing,
     loginRequired: t.aiLoginRequired,
     noContentFromApi: t.apiReturnedEmptyContent,
@@ -485,10 +487,10 @@ const mapGenerationFailure = (
   e: unknown,
   text: ReturnType<typeof getAiServiceTexts>,
 ): AIResponse => {
-  if (isAiBackendAuthError(e)) {
+  if (e instanceof AiBackendRequestError) {
     return {
-      explanation: text.loginRequired,
-      actionType: 'advice' as const
+      explanation: isAiBackendAuthError(e) ? text.loginRequired : e.localizedMessage(text.lang),
+      actionType: 'advice'
     }
   }
 
@@ -612,14 +614,16 @@ const mapInspectionFailure = (
     return null
   }
 
-  if (isAiBackendAuthError(e)) {
+  if (e instanceof AiBackendRequestError) {
+    const authRequired = isAiBackendAuthError(e)
+    const message = authRequired ? text.loginRequired : e.localizedMessage(text.lang)
     return {
-      summary: text.loginRequired,
+      summary: message,
       issues: [
         {
           type: 'error',
-          title: text.configurationError,
-          description: text.loginRequired,
+          title: authRequired ? text.configurationError : text.inspectionError,
+          description: message,
           profileId: 'unmapped',
           itemId: 'unmapped',
           score: 0,
