@@ -2,6 +2,7 @@ import OpenAI from 'openai';
 import { translations, type Language } from '@/shared/i18n';
 import { getConversationSystemPrompt, type ConversationMode } from '../config/prompts';
 import {
+  AiBackendRateLimitError,
   isAiBackendAuthError,
   isAiBackendEnabled,
   streamAiBackendChat,
@@ -214,6 +215,13 @@ export const sendConversationTurnStream = async ({
       if (isConversationAbortError(error) || signal?.aborted) {
         return { reply: '', error: null, status: 'aborted' };
       }
+      if (error instanceof AiBackendRateLimitError) {
+        return {
+          reply: error.partialReply,
+          error: buildConversationError('request_failed', error.localizedMessage(lang)),
+          status: 'error',
+        };
+      }
       if (isAiBackendAuthError(error)) {
         return {
           reply: '',
@@ -221,11 +229,9 @@ export const sendConversationTurnStream = async ({
           status: 'error',
         };
       }
-      const e = error as { message?: string };
-      console.error('Conversation request failed', error);
       return {
         reply: '',
-        error: buildConversationError('request_failed', text.requestFailed(e?.message)),
+        error: buildConversationError('request_failed', translations[lang].aiBackendFailed),
         status: 'error',
       };
     }

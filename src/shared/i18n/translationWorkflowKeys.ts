@@ -186,6 +186,9 @@ export interface TranslationFeatureConvergenceKeys {
   reportChatSendError: string;
   apiKeyMissing: string;
   aiLoginRequired: string;
+  aiBusy: string;
+  aiBusyRetryAfter: string;
+  aiBackendFailed: string;
   apiReturnedEmptyContent: string;
   rawResponse: string;
   failedToParseJson: string;
