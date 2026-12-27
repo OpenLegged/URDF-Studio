@@ -19,6 +19,7 @@ import {
   getAiBackendAuthToken,
   setAiBackendAuthTokenProvider,
 } from '../../../shared/hostIntegrationState';
+import { translations, type Language } from '@/shared/i18n';
 import { resolveAiRuntimeEnv } from './aiRuntimeEnv';
 
 // Preserve the feature-level public API while keeping the provider state in
@@ -40,6 +41,10 @@ export class AiBackendRequestError extends Error {
     super(message);
     this.name = 'AiBackendRequestError';
     this.status = status;
+  }
+
+  localizedMessage(lang: Language): string {
+    return translations[lang].aiBackendFailed;
   }
 }
 
@@ -71,6 +76,68 @@ const extractErrorMessage = (payload: unknown, fallback: string): string => {
   return fallback;
 };
 
+export class AiBackendRateLimitError extends AiBackendRequestError {
+  constructor(
+    status: number,
+    readonly retryAfter?: number,
+    readonly partialReply = '',
+  ) {
+    super('AI service is temporarily busy', status);
+    this.name = 'AiBackendRateLimitError';
+  }
+
+  override localizedMessage(lang: Language): string {
+    const t = translations[lang];
+    return this.retryAfter
+      ? t.aiBusyRetryAfter.replace('{seconds}', String(this.retryAfter))
+      : t.aiBusy;
+  }
+}
+
+function retrySeconds(value: unknown): number {
+  if (typeof value !== 'number' || value <= 0 || !Number.isSafeInteger(Math.ceil(value))) return 0;
+  return Math.ceil(value);
+}
+
+function backendFailure(response: Response, payload: unknown, reply = ''): AiBackendRequestError {
+  const detail =
+    payload && typeof payload === 'object' && 'error' in payload ? payload.error : payload;
+  const message =
+    typeof detail === 'string'
+      ? detail
+      : extractErrorMessage(detail, extractErrorMessage(payload, ''));
+  const code = detail && typeof detail === 'object' && 'code' in detail ? detail.code : undefined;
+  const stream = response.ok;
+  // Older proxies wrapped provider failures in a 502 or an SSE error string.
+  if (
+    response.status === 429 ||
+    ((stream || response.status === 502) &&
+      (code === 'model_rate_limit' ||
+        code === 'rate_limit_exceeded' ||
+        /\b(?:Error code:\s*429|model_rate_limit)\b/i.test(message)))
+  ) {
+    const header = response.headers?.get('Retry-After')?.trim() ?? '';
+    const delay = /^\d+$/.test(header)
+      ? Number(header)
+      : /[a-z]/i.test(header)
+        ? (Date.parse(header) - Date.now()) / 1000
+        : 0;
+    const hint =
+      detail && typeof detail === 'object' && 'retryAfter' in detail
+        ? detail.retryAfter
+        : undefined;
+    return new AiBackendRateLimitError(
+      response.status,
+      Math.max(retrySeconds(hint), retrySeconds(delay)) || undefined,
+      reply,
+    );
+  }
+  return new AiBackendRequestError(
+    message || `AI backend HTTP ${response.status}`,
+    stream ? undefined : response.status,
+  );
+}
+
 /**
  * Non-streaming call (generate / inspect). Returns the raw model reply; JSON
  * parsing and normalization stay with the caller so managed mode and BYOK
@@ -90,10 +157,7 @@ export async function requestAiBackendContent(
 
   const payload: unknown = await response.json().catch(() => null);
   if (!response.ok) {
-    throw new AiBackendRequestError(
-      extractErrorMessage(payload, `AI backend HTTP ${response.status}`),
-      response.status,
-    );
+    throw backendFailure(response, payload);
   }
 
   const content =
@@ -110,6 +174,7 @@ interface AiBackendStreamEvent {
   delta?: unknown;
   done?: unknown;
   error?: unknown;
+  type?: unknown;
 }
 
 const parseSseEventData = (rawEvent: string): AiBackendStreamEvent | null => {
@@ -153,10 +218,7 @@ export async function streamAiBackendChat(
 
     if (!response.ok) {
       const payload: unknown = await response.json().catch(() => null);
-      throw new AiBackendRequestError(
-        extractErrorMessage(payload, `AI backend HTTP ${response.status}`),
-        response.status,
-      );
+      throw backendFailure(response, payload);
     }
     if (!response.body) {
       throw new AiBackendRequestError('AI backend returned no response body');
@@ -186,8 +248,9 @@ export async function streamAiBackendChat(
         if (typeof event.delta === 'string' && event.delta) {
           reply += event.delta;
           options.onDelta?.(event.delta);
-        } else if (event.error) {
-          throw new AiBackendRequestError(String(event.error));
+        } else if (event.error || event.type === 'error') {
+          await reader.cancel().catch(() => undefined);
+          throw backendFailure(response, event, reply);
         } else if (event.done) {
           sawDone = true;
         }
