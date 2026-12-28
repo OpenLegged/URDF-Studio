@@ -10,7 +10,6 @@ import {
   createVisibleImportedAssetFile,
   isAuxiliaryTextImportPath,
   isImportableDefinitionPath,
-  shouldAlwaysLoadAuxiliaryImportPath,
   shouldLoadAuxiliaryImportText,
   shouldMirrorTextMeshAssetContent,
 } from './pathClassification.ts';
@@ -19,6 +18,7 @@ import { isSupportedArchiveImportFile, withArchiveImportSession } from '../archi
 import { collectImportPayloadFromArchiveSession } from './archiveCollector.ts';
 import { normalizeRootlessUsdArchiveBundle } from './bundleRootNormalization.ts';
 import {
+  appendAuxiliaryTextFiles,
   appendObjMaterialSidecarsFromLooseFiles,
   appendPreparedImportBlobFileIfMissing,
   appendPreparedImportTextFileIfMissing,
@@ -150,26 +150,10 @@ export async function collectImportPayloadFromLooseFiles(
     },
   );
 
-  const auxiliaryTextFilesToLoad = auxiliaryTextFiles.filter(({ path }) => {
-    const lowerPath = path.toLowerCase();
-    return (
-      shouldLoadAuxiliaryImportText(payload.robotFiles) ||
-      shouldAlwaysLoadAuxiliaryImportPath(lowerPath)
-    );
-  });
-
-  if (auxiliaryTextFilesToLoad.length > 0) {
-    await processWithConcurrency(
-      auxiliaryTextFilesToLoad,
-      resolveImportPreparationConcurrency(),
-      async ({ path, file }) => {
-        appendPreparedImportTextFileIfMissing(payload.textFiles, {
-          path,
-          content: await file.text(),
-        });
-      },
-    );
-  }
+  await appendAuxiliaryTextFiles(
+    payload,
+    auxiliaryTextFiles.filter(({ path }) => shouldLoadAuxiliaryImportText(path, payload.robotFiles)),
+  );
 
   const referencedTextMeshPaths = collectReferencedTextMeshPathsForPreferredImport(
     payload.robotFiles,

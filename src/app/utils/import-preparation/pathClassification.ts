@@ -1,4 +1,8 @@
-import { isVisibleLibraryAssetPath } from '@/shared/utils/robotFileSupport';
+import {
+  isVisibleLibraryAssetPath,
+  ROBOT_IMPORT_AUXILIARY_TEXT_EXTENSIONS,
+  ROBOT_INCLUDE_EXTENSION,
+} from '@/shared/utils/robotFileSupport';
 import type { RobotFile } from '@/types';
 
 export function isImportableDefinitionPath(lowerPath: string): boolean {
@@ -12,18 +16,7 @@ export function isImportableDefinitionPath(lowerPath: string): boolean {
 }
 
 export function isAuxiliaryTextImportPath(lowerPath: string): boolean {
-  return (
-    lowerPath.endsWith('.yaml') ||
-    lowerPath.endsWith('.yml') ||
-    lowerPath.endsWith('.material') ||
-    lowerPath.endsWith('.gazebo') ||
-    lowerPath.endsWith('.mtl') ||
-    lowerPath.endsWith('.srdf')
-  );
-}
-
-export function shouldAlwaysLoadAuxiliaryImportPath(lowerPath: string): boolean {
-  return lowerPath.endsWith('.srdf');
+  return ROBOT_IMPORT_AUXILIARY_TEXT_EXTENSIONS.some((extension) => lowerPath.endsWith(extension));
 }
 
 export function shouldMirrorTextMeshAssetContent(lowerPath: string): boolean {
@@ -42,8 +35,18 @@ export function createVisibleImportedAssetFile(path: string): RobotFile | null {
   };
 }
 
-export function shouldLoadAuxiliaryImportText(robotFiles: readonly RobotFile[]): boolean {
-  return robotFiles.some(
-    (file) => file.format === 'sdf' || file.format === 'xacro' || file.format === 'usd',
+export function shouldLoadAuxiliaryImportText(
+  path: string,
+  robotFiles: readonly RobotFile[],
+): boolean {
+  const lowerPath = path.toLowerCase();
+  if (lowerPath.endsWith(ROBOT_INCLUDE_EXTENSION)) {
+    return robotFiles.some((file) => file.format === 'mjcf' || file.format === 'xacro');
+  }
+  return (
+    lowerPath.endsWith('.srdf') ||
+    robotFiles.some(
+      (file) => file.format === 'sdf' || file.format === 'xacro' || file.format === 'usd',
+    )
   );
 }

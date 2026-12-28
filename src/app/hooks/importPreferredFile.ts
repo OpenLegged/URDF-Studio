@@ -3,7 +3,7 @@ import { type RobotImportResult, resolveRobotFileData } from '@/core/parsers/imp
 import { pickPreferredUsdRootFile } from '@/core/parsers/usd/usdFormatUtils';
 import { getVisualGeometryEntries } from '@/core/robot';
 import { logRuntimeFailure, scheduleFailFastInDev } from '@/core/utils/runtimeDiagnostics';
-import { isAssetLibraryOnlyFormat } from '@/shared/utils/robotFileSupport';
+import { isAssetLibraryOnlyFormat, isVisibleLibraryEntry } from '@/shared/utils/robotFileSupport';
 import {
   buildStandaloneImportAssetWarning,
   collectStandaloneImportSupportAssetPaths,
@@ -754,7 +754,7 @@ export function pickPreferredMjcfImportFile(
   resolveRobotImport: RobotImportResolver = createMemoizedRobotImportResolver(filePool),
 ): RobotFile | null {
   return pickPreferredMjcfCandidate({
-    files,
+    files: files.filter(isVisibleLibraryEntry),
     resolveRobotImport,
     mode: 'scene',
   });
@@ -766,7 +766,9 @@ export function pickPreferredImportFile(
   resolveRobotImport: RobotImportResolver = createMemoizedRobotImportResolver(filePool),
 ): RobotFile | null {
   const cachedResolveRobotImport = memoizeRobotImportResolver(resolveRobotImport);
-  const robotDefinitionFiles = files.filter((file) => !isAssetLibraryOnlyFormat(file.format));
+  // Keep include dependencies in filePool for resolution, never in the entry point ranking.
+  const visibleFiles = files.filter(isVisibleLibraryEntry);
+  const robotDefinitionFiles = visibleFiles.filter((file) => !isAssetLibraryOnlyFormat(file.format));
   const preferredUrdf = pickPreferredUrdfImportFile(
     robotDefinitionFiles,
     filePool,
@@ -781,50 +783,27 @@ export function pickPreferredImportFile(
     resolveRobotImport: cachedResolveRobotImport,
     mode: preferredUrdf ? 'robot-definition' : 'scene',
   });
-  const preferredUrdfIsSelfContained = preferredUrdf
-    ? isUrdfSelfContainedInImportBundle(preferredUrdf, filePool)
-    : false;
+  if (!preferredUrdf || !preferredMjcf) {
+    return (
+      preferredUrdf ??
+      preferredMjcf ??
+      pickPreferredUsdRootFile(robotDefinitionFiles) ??
+      robotDefinitionFiles[0] ??
+      visibleFiles[0] ??
+      null
+    );
+  }
 
-  const preferredUrdfRichness =
-    preferredUrdf && preferredMjcf && preferredUrdfIsSelfContained
-      ? summarizeResolvedRobotRichness(preferredUrdf, cachedResolveRobotImport)
-      : null;
-  const preferredMjcfRichness =
-    preferredUrdf && preferredMjcf && preferredUrdfIsSelfContained
-      ? summarizeResolvedRobotRichness(preferredMjcf, cachedResolveRobotImport)
-      : null;
-  const preferredMjcfIsAccessoryVariantOfDofBase =
-    preferredUrdf !== null &&
-    preferredMjcf !== null &&
-    isAccessoryVariantForDofQualifiedBaseFile(preferredMjcf, preferredUrdf);
-
-  const shouldPreferMjcfOverUrdf =
-    preferredUrdf !== null &&
-    preferredMjcf !== null &&
-    (!preferredUrdfIsSelfContained ||
-      (!preferredMjcfIsAccessoryVariantOfDofBase &&
-        isMateriallyRicherRobotCandidate(preferredMjcfRichness, preferredUrdfRichness)) ||
-      (preferredUrdfRichness !== null &&
-        preferredMjcfRichness !== null &&
-        isDerivedVariantUrdfForMjcf(preferredUrdf, preferredMjcf) &&
-        hasComparableRobotGeometry(preferredMjcfRichness, preferredUrdfRichness)));
-
-  if (shouldPreferMjcfOverUrdf && preferredMjcf) {
+  if (!isUrdfSelfContainedInImportBundle(preferredUrdf, filePool)) {
     return preferredMjcf;
   }
 
-  if (preferredUrdf) {
-    return preferredUrdf;
-  }
-
-  if (preferredMjcf) {
-    return preferredMjcf;
-  }
-
-  const preferredUsd = pickPreferredUsdRootFile(robotDefinitionFiles);
-  if (preferredUsd) {
-    return preferredUsd;
-  }
-
-  return robotDefinitionFiles[0] || files[0] || null;
+  const urdfRichness = summarizeResolvedRobotRichness(preferredUrdf, cachedResolveRobotImport);
+  const mjcfRichness = summarizeResolvedRobotRichness(preferredMjcf, cachedResolveRobotImport);
+  const preferMjcf =
+    (!isAccessoryVariantForDofQualifiedBaseFile(preferredMjcf, preferredUrdf) &&
+      isMateriallyRicherRobotCandidate(mjcfRichness, urdfRichness)) ||
+    (isDerivedVariantUrdfForMjcf(preferredUrdf, preferredMjcf) &&
+      hasComparableRobotGeometry(mjcfRichness, urdfRichness));
+  return preferMjcf ? preferredMjcf : preferredUrdf;
 }

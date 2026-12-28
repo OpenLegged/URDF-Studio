@@ -255,7 +255,8 @@ function resolveFileInMap(
   indexedFileMap: IndexedMJCFFileMap,
   basePath: string,
 ): string | null {
-  const normalizedFilename = normalizePath(filename.trim());
+  const reference = filename.trim();
+  const normalizedFilename = normalizePath(reference);
   if (!normalizedFilename) {
     return null;
   }
@@ -274,9 +275,8 @@ function resolveFileInMap(
         : isAbsoluteBase
           ? '/'
           : '';
-      const tryPath = normalizePath(
-        scopedBase ? `${scopedBase}/${normalizedFilename}` : normalizedFilename,
-      );
+      // Resolve ".." against the including file before trying ancestor fallbacks.
+      const tryPath = scopedBase ? normalizePath(`${scopedBase}/${reference}`) : normalizedFilename;
       const found = indexedFileMap.byNormalized.get(tryPath);
       if (found) {
         return found;
@@ -316,7 +316,31 @@ function parseXml(content: string): Document | null {
   return parseMJCFXmlDocument(content).doc;
 }
 
+// An include may use any XML wrapper. Follow references with the same path lookup
+// as expansion so unrelated files are not mistaken for MJCF sources.
+export function collectMJCFIncludeDependencies(
+  files: readonly RobotFile[],
+  candidates: RobotFile[],
+): RobotFile[] {
+  if (candidates.length === 0) return [];
 
+  const index = getIndexedMJCFFileMap(candidates);
+  const pending = files.filter((file) => file.format === 'mjcf');
+  const included = new Set<string>();
+  for (const file of pending) {
+    if (!MJCF_INCLUDE_TAG_PATTERN.test(file.content)) continue;
+    const doc = parseXml(file.content);
+    if (!doc) continue;
+    const basePath = getBasePath(file.name);
+    for (const element of Array.from(doc.querySelectorAll('include[file]'))) {
+      const path = resolveFileInMap(element.getAttribute('file') ?? '', index, basePath);
+      if (!path || included.has(path)) continue;
+      included.add(path);
+      pending.push({ name: path, content: index.fileMap[path], format: 'mjcf' });
+    }
+  }
+  return candidates.filter((file) => included.has(file.name));
+}
 
 function pushResolutionIssue(
   issues: MJCFSourceResolutionIssue[],
