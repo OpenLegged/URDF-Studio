@@ -16,7 +16,11 @@ import {
   createUsdArchivePackage,
 } from '@/features/file-io/utils/usdPackageLayers';
 import { ensureWorkerXmlDomApis } from '@/core/utils/ensureWorkerXmlDomApis';
+import { resolveRobotFileData } from '@/core/parsers/importRobotFile';
+import { collectRelatedSourceEntries } from '@/core/parsers/sourceReferenceGraph';
+import { isVisibleLibraryEntry } from '@/shared/utils/robotFileSupport';
 import { buildPreResolvedImportContentSignature } from './preResolvedImportSignature.ts';
+import { buildResolveRobotImportWorkerOptions } from './robotImportWorkerPayload.ts';
 
 ensureWorkerXmlDomApis(globalThis as typeof globalThis);
 
@@ -2714,6 +2718,111 @@ test('prepareImportPayload pre-resolves xacro imports with package-local include
   assert.equal(rootEntry.result.robotData.name, 'demo_xacro');
   assert.equal(rootEntry.result.robotData.rootLinkId, 'base_link');
   assert.equal(rootEntry.result.resolvedUrdfSourceFilePath, 'demo_pkg/xacro/robot.xacro');
+});
+
+for (const fixture of [
+  {
+    root: 'demo/models/main.xacro',
+    content: `<robot name="demo" xmlns:xacro="http://www.ros.org/wiki/xacro">
+      <link name="base"/>
+      <xacro:include filename="../arm.INC"/>
+    </robot>`,
+    part: 'arm.INC',
+    fragment: `<robot name="part">
+      <link name="arm"/>
+      <joint name="mount" type="fixed"><parent link="base"/><child link="arm"/></joint>
+    </robot>`,
+  },
+  {
+    root: 'demo/models/main.xml',
+    content: `<mujoco model="demo">
+      <worldbody><body name="base"><include file="../arm.inc"/></body></worldbody>
+    </mujoco>`,
+    part: 'arm.inc',
+    fragment: `<mujocoinclude>
+      <body name="arm"><geom type="sphere" size="0.1"/></body>
+    </mujocoinclude>`,
+  },
+]) {
+  for (const source of ['folder', 'zip']) {
+    test(`${source} import resolves ../arm.inc relative to ${fixture.root}`, async () => {
+      const entries = [
+        [fixture.root, fixture.content],
+        [`demo/${fixture.part}`, fixture.fragment],
+        [`demo/models/${fixture.part}`, fixture.fragment.replaceAll('"arm"', '"wrong"')],
+      ] as const;
+      let files: File[];
+      if (source === 'zip') {
+        const zip = new JSZip();
+        for (const [name, content] of entries) zip.file(name, content);
+        files = [new File([await zip.generateAsync({ type: 'uint8array' })], 'demo.zip')];
+      } else {
+        files = entries.map(([name, content]) =>
+          createLooseFile(path.basename(name), content, name),
+        );
+      }
+
+      const payload = await prepareImportPayload({ files, existingPaths: [] });
+      assert.equal(payload.preferredFileName, fixture.root);
+      assert.deepEqual(
+        payload.robotFiles.filter(isVisibleLibraryEntry).map((file) => file.name),
+        [fixture.root],
+      );
+      const result = payload.preResolvedImports[0]?.result;
+      assert.ok(result?.status === 'ready');
+      assert.ok(result.robotData.links.arm);
+      assert.ok(!result.robotData.links.wrong);
+
+      const rootFile = payload.robotFiles.find((file) => file.name === fixture.root);
+      assert.ok(rootFile);
+      const related = collectRelatedSourceEntries({
+        rootFile,
+        availableFiles: payload.robotFiles,
+        allFileContents: Object.fromEntries(
+          payload.textFiles.map(({ path, content }) => [path, content]),
+        ),
+      });
+      assert.deepEqual(related.map((file) => file.path), [`demo/${fixture.part}`]);
+    });
+  }
+}
+
+test('prepareImportPayload never opens a standalone .inc as a model', async () => {
+  const files = [createLooseFile('part.inc', '<robot name="part"><link name="arm"/></robot>')];
+  const payload = await prepareImportPayload({ files, existingPaths: [] });
+  assert.equal(payload.preferredFileName, null);
+  assert.deepEqual(payload.robotFiles.filter(isVisibleLibraryEntry), []);
+});
+
+test('fast import resolves nested MJCF .inc paths and skips unrelated siblings', async () => {
+  const files = [
+    createLooseFile(
+      'scene.xml',
+      '<mujoco><include file="parts/base.inc"/><!-- <include file="other/arm.inc"/> --></mujoco>',
+      'demo/scene.xml',
+    ),
+    createLooseFile(
+      'base.inc',
+      '<fragment><worldbody><include file="arm.inc"/></worldbody></fragment>',
+      'demo/parts/base.inc',
+    ),
+    createLooseFile('arm.inc', '<fragment><body name="arm"/></fragment>', 'demo/parts/arm.inc'),
+    createLooseFile('arm.inc', '<fragment><body name="wrong"/></fragment>', 'demo/other/arm.inc'),
+  ];
+  const payload = await prepareImportPayload({
+    files,
+    existingPaths: [],
+    preResolvePreferredImport: false,
+  });
+  const root = payload.robotFiles.find((file) => file.name === payload.preferredFileName);
+  assert.ok(root);
+  assert.equal(root.name, 'demo/scene.xml');
+  assert.ok(!payload.robotFiles.some((file) => file.name === 'demo/other/arm.inc'));
+  const options = buildResolveRobotImportWorkerOptions(root, { availableFiles: payload.robotFiles });
+  const result = resolveRobotFileData(root, options);
+  assert.ok(result.status === 'ready');
+  assert.ok(result.robotData.links.arm);
+  assert.ok(!result.robotData.links.wrong);
 });
 
 test('prepareImportPayload pre-resolves preferred usd imports as hydration-ready placeholders', async () => {

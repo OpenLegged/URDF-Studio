@@ -400,8 +400,9 @@ function findFileInMap(filename: string, ctx: XacroContext): string | null {
     relativePath = findMatch[2] || '';
   }
 
-  // Remove leading slash
-  relativePath = normalizePath(relativePath.replace(/^\//, ''));
+  // Keep ".." until the reference has been joined to the including file's directory.
+  const reference = relativePath.replace(/^\//, '');
+  relativePath = normalizePath(reference);
   const normalizedBasePath = normalizePath(ctx.basePath);
   const { normalizedKeys, byNormalizedPath } = ctx.includeFileIndex;
 
@@ -429,7 +430,7 @@ function findFileInMap(filename: string, ctx: XacroContext): string | null {
     const baseParts = normalizedBasePath.split('/').filter(Boolean);
     for (let i = baseParts.length; i >= 0; i--) {
       const prefix = baseParts.slice(0, i).join('/');
-      const tryPath = normalizePath(prefix ? `${prefix}/${relativePath}` : relativePath);
+      const tryPath = prefix ? normalizePath(`${prefix}/${reference}`) : relativePath;
       const found = byNormalizedPath.get(tryPath);
       if (found) {
         return found.original;

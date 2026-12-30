@@ -1,4 +1,5 @@
 import type { RobotFile } from '@/types';
+import { normalizeRelativePath } from '@/core/utils/pathNormalization';
 import { detectRobotDefinitionFormat } from './format_detection';
 import {
   extractUsdLayerReferencesFromText,
@@ -150,7 +151,7 @@ function resolveXacroReference(
     const baseParts = normalizedBasePath.split('/').filter(Boolean);
     for (let index = baseParts.length; index >= 0; index -= 1) {
       const prefix = baseParts.slice(0, index).join('/');
-      const candidatePath = normalizeSourcePath(
+      const candidatePath = normalizeRelativePath(
         prefix ? `${prefix}/${normalizedReference}` : normalizedReference,
       );
       if (fileIndex.has(candidatePath)) {
@@ -198,7 +199,7 @@ function resolveMjcfReference(
     const baseParts = normalizedBasePath.split('/').filter(Boolean);
     for (let index = baseParts.length; index >= 0; index -= 1) {
       const prefix = baseParts.slice(0, index).join('/');
-      const candidatePath = normalizeSourcePath(
+      const candidatePath = normalizeRelativePath(
         prefix ? `${prefix}/${normalizedReference}` : normalizedReference,
       );
       if (fileIndex.has(candidatePath)) {

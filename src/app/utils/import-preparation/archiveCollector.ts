@@ -11,7 +11,6 @@ import {
   createVisibleImportedAssetFile,
   isAuxiliaryTextImportPath,
   isImportableDefinitionPath,
-  shouldAlwaysLoadAuxiliaryImportPath,
   shouldLoadAuxiliaryImportText,
   shouldMirrorTextMeshAssetContent,
 } from './pathClassification.ts';
@@ -23,6 +22,7 @@ import {
 } from '../archiveImport.ts';
 import {
   appendArchiveSidecars,
+  appendAuxiliaryTextFiles,
   appendPreparedImportBlobFileIfMissing,
   appendPreparedImportTextFileIfMissing,
   appendPreparedImportTextFilesIfMissing,
@@ -150,6 +150,16 @@ export async function collectImportPayloadFromArchiveSession(
     payload.libraryFiles.push({ path, content });
   });
 
+  const auxiliaryTextEntriesToLoad = auxiliaryTextEntries.filter(({ path }) =>
+    shouldLoadAuxiliaryImportText(path, payload.robotFiles),
+  );
+  if (auxiliaryTextEntriesToLoad.length > 0) {
+    const extracted = await archiveSession.extractEntries(
+      auxiliaryTextEntriesToLoad.map((entry) => entry.path),
+    );
+    await appendAuxiliaryTextFiles(payload, extracted);
+  }
+
   const referencedTextMeshPaths = collectReferencedTextMeshPathsForPreferredImport(
     payload.robotFiles,
     options.preResolvePreferredImport !== false,
@@ -162,28 +172,6 @@ export async function collectImportPayloadFromArchiveSession(
     payload.robotFiles,
     options.preResolvePreferredImport !== false,
   );
-
-  const auxiliaryTextEntriesToLoad = auxiliaryTextEntries.filter((entry) => {
-    const lowerPath = entry.path.toLowerCase();
-    return (
-      shouldLoadAuxiliaryImportText(payload.robotFiles) ||
-      shouldAlwaysLoadAuxiliaryImportPath(lowerPath)
-    );
-  });
-
-  if (auxiliaryTextEntriesToLoad.length > 0) {
-    const extractedAuxiliaryTextEntries = await archiveSession.extractEntries(
-      auxiliaryTextEntriesToLoad.map((entry) => entry.path),
-    );
-    await processWithConcurrency(
-      extractedAuxiliaryTextEntries,
-      concurrency,
-      async ({ path, file }) => {
-        const content = await file.text();
-        appendPreparedImportTextFileIfMissing(payload.textFiles, { path, content });
-      },
-    );
-  }
 
   if (referencedTextMeshPaths.size > 0 && mirroredTextMeshAssetEntries.length > 0) {
     const targetedMirroredTextMeshEntries = mirroredTextMeshAssetEntries.filter((entry) =>

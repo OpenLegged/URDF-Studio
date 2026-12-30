@@ -80,7 +80,10 @@ export const ROBOT_IMPORT_ASSET_EXTENSIONS = [
   '.hdr',
 ] as const;
 
+export const ROBOT_INCLUDE_EXTENSION = '.inc';
+
 export const ROBOT_IMPORT_AUXILIARY_TEXT_EXTENSIONS = [
+  ROBOT_INCLUDE_EXTENSION,
   '.yaml',
   '.yml',
   '.material',
@@ -207,6 +210,11 @@ export function isVisibleLibraryAssetPath(path: string): boolean {
 }
 
 export function classifyLibraryFileKind(file: Pick<RobotFile, 'name' | 'format'>): LibraryFileKind {
+  // MJCF include fragments need a source format for resolution, but are not entry points.
+  if (file.name.toLowerCase().endsWith(ROBOT_INCLUDE_EXTENSION)) {
+    return 'support';
+  }
+
   if (isRobotDefinitionFormat(file.format)) {
     return 'robot';
   }

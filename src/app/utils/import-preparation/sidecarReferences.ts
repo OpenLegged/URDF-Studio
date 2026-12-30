@@ -2,6 +2,7 @@ import { resolveRobotFileData } from '@/core/parsers/importRobotFile';
 import { resolveImportedAssetPath } from '@/core/parsers/meshPathUtils';
 import { isImageAssetPath } from '@/core/utils/assetFileTypes';
 import {
+  collectMJCFIncludeDependencies,
   MJCF_SOURCE_FILE_SCOPE_ATTR,
   resolveMJCFSource,
 } from '@/core/parsers/mjcf/mjcfSourceResolver';
@@ -15,7 +16,7 @@ import {
   primePreResolvedRobotImports,
 } from '../preResolvedRobotImportCache.ts';
 import { normalizeLibraryPathKey } from '@/core/utils/pathKeys';
-import { isVisibleLibraryEntry } from '@/shared/utils/robotFileSupport';
+import { ROBOT_INCLUDE_EXTENSION } from '@/shared/utils/robotFileSupport';
 import { collectRobotAssetPaths } from './criticalDeferredAssets.ts';
 import { processWithConcurrency, resolveImportPreparationConcurrency } from './concurrency.ts';
 import { pickFastPreparedPreferredFile } from './fastPreferredFile.ts';
@@ -305,11 +306,9 @@ function collectReferencedSidecarMeshPaths(
   }
 
   // Direct standalone mesh import (a bare mesh with no referencing robot definition).
-  const visibleRobotFiles = robotFiles.filter(isVisibleLibraryEntry);
-  const preferredFile =
-    preResolvePreferredImport !== false
-      ? pickPreferredImportFile(visibleRobotFiles, [...robotFiles])
-      : pickFastPreparedPreferredFile([...visibleRobotFiles], [...robotFiles]);
+  const preferredFile = preResolvePreferredImport
+    ? pickPreferredImportFile([...robotFiles])
+    : pickFastPreparedPreferredFile([...robotFiles]);
   if (preferredFile?.format === 'mesh' && matchesMeshExtension(preferredFile.name)) {
     meshPaths.add(normalizeImportPath(preferredFile.name));
   }
@@ -536,11 +535,9 @@ export function collectReferencedTextMeshPathsForPreferredImport(
   robotFiles: readonly RobotFile[],
   preResolvePreferredImport: boolean,
 ): Set<string> {
-  const visibleRobotFiles = robotFiles.filter(isVisibleLibraryEntry);
-  const preferredFile =
-    preResolvePreferredImport !== false
-      ? pickPreferredImportFile(visibleRobotFiles, [...robotFiles])
-      : pickFastPreparedPreferredFile([...visibleRobotFiles], [...robotFiles]);
+  const preferredFile = preResolvePreferredImport
+    ? pickPreferredImportFile([...robotFiles])
+    : pickFastPreparedPreferredFile([...robotFiles]);
   if (!preferredFile || (preferredFile.format !== 'mjcf' && preferredFile.format !== 'sdf')) {
     return new Set<string>();
   }
@@ -624,6 +621,32 @@ export function appendPreparedImportTextFilesIfMissing(
   nextFiles: readonly PreparedImportTextFile[],
 ): void {
   nextFiles.forEach((file) => appendPreparedImportTextFileIfMissing(target, file));
+}
+
+export async function appendAuxiliaryTextFiles(
+  payload: CollectedImportPayload,
+  entries: readonly { path: string; file: File }[],
+): Promise<void> {
+  if (entries.length === 0) return;
+
+  const hasXacro = payload.robotFiles.some((file) => file.format === 'xacro');
+  const hasMjcf = payload.robotFiles.some((file) => file.format === 'mjcf');
+  const candidates: RobotFile[] = [];
+  await processWithConcurrency(
+    entries,
+    resolveImportPreparationConcurrency(),
+    async ({ path, file }) => {
+      const content = await file.text();
+      if (path.toLowerCase().endsWith(ROBOT_INCLUDE_EXTENSION)) {
+        // Xacro can compute filenames at runtime. MJCF indexes only MJCF sources
+        // and needs them before scanning mesh references.
+        if (hasMjcf) candidates.push({ name: path, format: 'mjcf', content });
+        if (!hasXacro) return;
+      }
+      appendPreparedImportTextFileIfMissing(payload.textFiles, { path, content });
+    },
+  );
+  payload.robotFiles.push(...collectMJCFIncludeDependencies(payload.robotFiles, candidates));
 }
 
 export function appendPreparedImportBlobFileIfMissing(

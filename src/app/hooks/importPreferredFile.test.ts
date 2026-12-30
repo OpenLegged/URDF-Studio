@@ -61,6 +61,16 @@ function loadImportableRobotFilesFromDirectory(relativeDir: string): RobotFile[]
     });
 }
 
+test('MJCF .inc sources are never ranked as standalone models, even with a worldbody', () => {
+  const fragment = createRobotFile(
+    'demo/arm.INC',
+    'mjcf',
+    '<mujoco><worldbody><body name="arm"/></worldbody></mujoco>',
+  );
+  assert.equal(pickPreferredMjcfImportFile([fragment]), null);
+  assert.equal(pickPreferredImportFile([fragment]), null);
+});
+
 test('pickPreferredImportFile prefers MJCF for mixed mujoco bundles with mismatched URDF package roots', () => {
   const files = loadImportableRobotFilesFromDirectory('test/unitree_ros/robots/b2_description_mujoco');
 

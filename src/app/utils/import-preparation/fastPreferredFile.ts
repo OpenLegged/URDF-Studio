@@ -252,35 +252,11 @@ export function pickFastPreparedPreferredFile(
   }
 
   if (mjcfFiles.length > 0) {
-    if (shouldUseHeuristicOnly) {
-      return pickHeuristicFastMjcfFile(mjcfFiles);
-    }
-
-    // Reuse the MJCF structural selector even in fast-open mode so archive helper files
-    // such as keyframes.xml do not outrank standalone robot definitions.
-    const preferredMjcf = pickPreferredMjcfImportFile(robotDefinitionFiles, filePool);
-    if (preferredMjcf) {
-      return preferredMjcf;
-    }
-
-    return (
-      [...mjcfFiles].sort((left, right) => {
-        const sourceOnlyDiff =
-          Number(isSourceOnlyMJCFDocument(left.content)) -
-          Number(isSourceOnlyMJCFDocument(right.content));
-        if (sourceOnlyDiff !== 0) {
-          return sourceOnlyDiff;
-        }
-
-        const helperPenaltyDiff =
-          scoreFastImportHelperPenalty(left.name) - scoreFastImportHelperPenalty(right.name);
-        if (helperPenaltyDiff !== 0) {
-          return helperPenaltyDiff;
-        }
-
-        return compareFastImportPathPreference(left.name, right.name);
-      })[0] ?? null
-    );
+    // Rank visible entry points while keeping all include dependencies in filePool.
+    const preferredMjcf = shouldUseHeuristicOnly
+      ? null
+      : pickPreferredMjcfImportFile(mjcfFiles, filePool);
+    return preferredMjcf ?? pickHeuristicFastMjcfFile(mjcfFiles);
   }
 
   const preferredUsd = pickPreferredUsdRootFile(
@@ -319,5 +295,5 @@ export function pickFastPreparedPreferredFile(
     );
   }
 
-  return robotDefinitionFiles[0] ?? visibleFiles[0] ?? null;
+  return robotDefinitionFiles[0] ?? null;
 }
