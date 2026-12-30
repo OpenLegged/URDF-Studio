@@ -3,6 +3,7 @@ import test from 'node:test';
 import { JSDOM } from 'jsdom';
 
 import { parseURDF } from '@/core/parsers';
+import { processXacroWithDiagnostics } from '@/core/parsers/xacro';
 import { createComponentSourceDraft, createSingleComponentWorkspace } from '@/core/robot';
 import {
   DEFAULT_JOINT,
@@ -90,6 +91,34 @@ test('related include documents are read-only and cannot route an unowned apply'
   });
 
   assert.equal(documents.length, 2);
+  assert.equal(documents[1].readOnly, true);
+  assert.equal(documents[1].changeTarget, undefined);
+});
+
+test('Xacro tabs match the expanded file for dynamic local paths with duplicate basenames', () => {
+  const content = `<robot name="demo">
+    <xacro:arg name="part" default="arm"/>
+    <xacro:include filename="$(dirname)/parts/../$(arg part).inc"/>
+  </robot>`;
+  const allFileContents = {
+    'other/arm.inc': '<robot><link name="wrong"/></robot>',
+    'pkg/arm.inc': '<robot><link name="correct"/></robot>',
+  };
+  const expanded = processXacroWithDiagnostics(content, {}, allFileContents, 'pkg');
+  assert.deepEqual(expanded.recoveryDiagnostics, []);
+  assert.match(expanded.content, /name="correct"/);
+  assert.doesNotMatch(expanded.content, /name="wrong"/);
+
+  const documents = buildSourceCodeDocuments({
+    componentId: 'demo',
+    activeSourceFile: { name: 'pkg/main.xacro', format: 'xacro', content },
+    sourceCodeContent: content,
+    sourceCodeDocumentFlavor: 'xacro',
+    availableFiles: [],
+    allFileContents,
+  });
+  assert.deepEqual(documents.map((doc) => doc.filePath), ['pkg/main.xacro', 'pkg/arm.inc']);
+  assert.equal(documents[1].content, allFileContents['pkg/arm.inc']);
   assert.equal(documents[1].readOnly, true);
   assert.equal(documents[1].changeTarget, undefined);
 });

@@ -39,6 +39,7 @@ interface XacroContext {
   includeFileIndex: XacroIncludeFileIndex;
   basePath: string;
   includeStack: string[];
+  previewIncludePaths?: Set<string>;
   recoveryDiagnostics: RobotImportRecoveryDiagnostic[];
 }
 
@@ -128,6 +129,8 @@ function evaluateExpression(expr: string, ctx: XacroContext): unknown | undefine
       loadYaml: (filename) => loadXacroYaml(filename, ctx.basePath, ctx.fileMap),
     });
   } catch (error) {
+    // Incomplete editor drafts can still show their other, resolvable source tabs.
+    if (ctx.previewIncludePaths) return undefined;
     // YAML dependencies must not silently become an all-black, apparently valid model.
     if (/\b(?:xacro\.)?load_yaml\s*\(/.test(expr)) throw error;
     return undefined;
@@ -384,11 +387,29 @@ function createIncludeFileIndex(fileMap: XacroFileMap): XacroIncludeFileIndex {
   return { normalizedKeys, byNormalizedPath };
 }
 
+function createXacroContext(args: XacroArgs, fileMap: XacroFileMap, basePath: string): XacroContext {
+  return {
+    properties: new Map(),
+    propertyOrigins: new Map(),
+    macros: new Map(),
+    args: { ...args },
+    fileMap,
+    includeFileIndex: createIncludeFileIndex(fileMap),
+    basePath: normalizePath(basePath),
+    includeStack: [],
+    recoveryDiagnostics: [],
+  };
+}
+
 /**
  * Find a file in the file map with fuzzy path matching
  */
 function findFileInMap(filename: string, ctx: XacroContext): string | null {
-  const resolvedFilename = substituteVariables(filename, ctx).trim();
+  const resolvedFilename = substituteVariables(filename, ctx).trim()
+    .replace(/^\$\(dirname\)[/\\]/, '');
+
+  // Avoid guessing tabs for incomplete drafts. Keep legacy import recovery unchanged.
+  if (ctx.previewIncludePaths && /\$\{|\$\((?!find\s)/.test(resolvedFilename)) return null;
 
   // Extract package name and relative path from $(find package)/path
   const findMatch = resolvedFilename.match(/\$\(find\s+([^)]+)\)(.*)$/);
@@ -425,8 +446,8 @@ function findFileInMap(filename: string, ctx: XacroContext): string | null {
     return null;
   }
 
-  // Strategy 2: Try relative to base path
-  if (normalizedBasePath && relativePath) {
+  // Try exact paths through the bundle root before suffix or basename fallbacks.
+  if (relativePath) {
     const baseParts = normalizedBasePath.split('/').filter(Boolean);
     for (let i = baseParts.length; i >= 0; i--) {
       const prefix = baseParts.slice(0, i).join('/');
@@ -460,6 +481,21 @@ function findFileInMap(filename: string, ctx: XacroContext): string | null {
   return null;
 }
 
+/** Use the parser's scope and include order, even for drafts without a valid XML root.
+ * Only the output paths are deduplicated: a file can define several namespaces.
+ */
+export function collectXacroIncludePaths(
+  content: string,
+  rootPath: string,
+  files: XacroFileMap,
+): string[] {
+  const ctx = createXacroContext({}, files, rootPath.split('/').slice(0, -1).join('/'));
+  ctx.previewIncludePaths = new Set();
+  ctx.includeStack.push(normalizePath(rootPath));
+  expandXacroContent(preprocessXML(content), ctx);
+  return [...ctx.previewIncludePaths];
+}
+
 /**
  * Process xacro:include elements
  */
@@ -483,7 +519,7 @@ function processIncludes(content: string, ctx: XacroContext): string {
     const resolvedFilename = substituteVariables(filename, ctx);
     const foundPath = findFileInMap(resolvedFilename, ctx);
 
-    if (foundPath && ctx.fileMap[foundPath]) {
+    if (foundPath && (ctx.previewIncludePaths || ctx.fileMap[foundPath])) {
       const normalizedFoundPath = normalizePath(foundPath);
       if (ctx.includeStack.includes(normalizedFoundPath)) {
         addXacroRecoveryDiagnostic(ctx, {
@@ -496,12 +532,14 @@ function processIncludes(content: string, ctx: XacroContext): string {
         return '';
       }
 
+      ctx.previewIncludePaths?.add(foundPath);
+
       // Recursively process the included file
       let includedContent = ctx.fileMap[foundPath];
       includedContent = preprocessXML(includedContent);
       includedContent = normalizeXacroRobotRootTags(includedContent);
       includedContent = addMissingXacroNamespace(includedContent);
-      const includeParseError = getXmlParseError(includedContent);
+      const includeParseError = ctx.previewIncludePaths ? null : getXmlParseError(includedContent);
       if (includeParseError) {
         addXacroRecoveryDiagnostic(ctx, {
           code: 'xacro_malformed_include_omitted',
@@ -812,34 +850,7 @@ function cleanupXacroElements(content: string, ctx: XacroContext): string {
   return content;
 }
 
-/**
- * Process xacro content and convert to URDF
- */
-export function processXacroWithDiagnostics(
-  content: string,
-  args: XacroArgs = {},
-  fileMap: XacroFileMap = {},
-  basePath: string = '',
-): ProcessedXacroResult {
-  // Preprocess XML
-  content = preprocessXML(content);
-  content = normalizeXacroRobotRootTags(content);
-  content = addMissingXacroNamespace(content);
-  assertTopLevelXacroDocument(content);
-
-  // Initialize context
-  const ctx: XacroContext = {
-    properties: new Map(),
-    propertyOrigins: new Map(),
-    macros: new Map(),
-    args: { ...args },
-    fileMap,
-    includeFileIndex: createIncludeFileIndex(fileMap),
-    basePath: normalizePath(basePath),
-    includeStack: [],
-    recoveryDiagnostics: [],
-  };
-
+function expandXacroContent(content: string, ctx: XacroContext): string {
   // Parse default args from xacro:arg elements
   const defaultArgs = parseXacroArgs(content);
   for (const [name, value] of defaultArgs) {
@@ -867,6 +878,15 @@ export function processXacroWithDiagnostics(
     // Process includes
     content = processIncludes(content, ctx);
 
+    // Ordinary previews need only the include walk. Expand macro calls only when
+    // a macro can emit further includes, and skip the final URDF conversion.
+    if (ctx.previewIncludePaths) {
+      const emitsIncludes = Array.from(ctx.macros.values()).some(
+        (macro) => macro.body.includes('<xacro:include'),
+      );
+      if (!emitsIncludes) break;
+    }
+
     // Included files can define additional properties/macros that must be
     // registered before we evaluate conditionals or expand call sites.
     parseProperties(content, ctx);
@@ -882,6 +902,28 @@ export function processXacroWithDiagnostics(
     // Process conditionals
     content = processConditionals(content, ctx);
   }
+
+  return content;
+}
+
+/**
+ * Process xacro content and convert to URDF
+ */
+export function processXacroWithDiagnostics(
+  content: string,
+  args: XacroArgs = {},
+  fileMap: XacroFileMap = {},
+  basePath: string = '',
+): ProcessedXacroResult {
+  // Preprocess XML
+  content = preprocessXML(content);
+  content = normalizeXacroRobotRootTags(content);
+  content = addMissingXacroNamespace(content);
+  assertTopLevelXacroDocument(content);
+
+  const ctx = createXacroContext(args, fileMap, basePath);
+
+  content = expandXacroContent(content, ctx);
 
   // Final cleanup
   content = cleanupXacroElements(content, ctx);
