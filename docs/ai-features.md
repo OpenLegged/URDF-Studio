@@ -51,10 +51,9 @@ VITE_AI_BACKEND_URL=/api/ai/urdf-studio
 
 ## 2. 审阅标准输入
 
-- `src/features/ai-assistant/config/urdf_inspect_standard_en.md`
-- `src/features/ai-assistant/config/urdf_inspect_stantard_zh.md`
-
-> 注意：中文文件名当前拼写为 `stantard`，属仓库现状，不要擅自改名。
+- [审阅配置](../src/features/ai-assistant/config/inspectionProfiles.ts) 定义通用、格式、形态、工作流和目标分层的检查项，包括中英文描述、分值、严重度和证据要求。
+- [推荐逻辑](../src/features/ai-assistant/utils/inspectionProfileRecommendation.ts) 根据源格式、机器人形态和工作流推荐配置。[常规审阅计划](../src/features/ai-assistant/utils/inspectionNormalPlan.ts) 结合审阅目的与目标平台，按适用条件筛选检查项。
+- [选中状态工具](../src/features/ai-assistant/utils/inspectionProfileSelection.ts) 根据配置 ID 展开选项，并提供恢复、复制和比较选中状态的函数。
 
 ## 3. 与 AI 对话时的有效上下文
 
