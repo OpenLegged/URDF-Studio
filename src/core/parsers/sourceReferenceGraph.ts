@@ -1,6 +1,7 @@
 import type { RobotFile } from '@/types';
 import { normalizeRelativePath } from '@/core/utils/pathNormalization';
 import { detectRobotDefinitionFormat } from './format_detection';
+import { collectXacroIncludePaths } from './xacro/xacroParser';
 import {
   extractUsdLayerReferencesFromText,
   resolveUsdLayerReferencePath,
@@ -14,8 +15,6 @@ export interface SourceTextFileEntry {
   format: SourceFileFormat;
   blobUrl?: string;
 }
-const XACRO_INCLUDE_REGEX =
-  /<!--[\s\S]*?-->|<xacro:include\b([^>]*?)(?:\/>|>\s*<\/xacro:include>)/g;
 const MJCF_INCLUDE_REGEX = /<!--[\s\S]*?-->|<include\b([^>]*?)(?:\/>|>\s*<\/include>)/g;
 
 export function normalizeSourcePath(filePath: string): string {
@@ -100,10 +99,6 @@ function buildSourceFileIndex(
 }
 
 function extractIncludeReferences(format: SourceFileFormat, content: string): string[] {
-  if (format === 'xacro') {
-    return extractXmlAttributeReferences(content, XACRO_INCLUDE_REGEX, 'filename');
-  }
-
   if (format === 'mjcf') {
     return extractXmlAttributeReferences(content, MJCF_INCLUDE_REGEX, 'file');
   }
@@ -113,75 +108,6 @@ function extractIncludeReferences(format: SourceFileFormat, content: string): st
   }
 
   return [];
-}
-
-function resolveXacroReference(
-  reference: string,
-  fileIndex: Map<string, SourceTextFileEntry>,
-  basePath: string,
-): string | null {
-  const trimmedReference = reference.trim();
-  if (!trimmedReference) {
-    return null;
-  }
-
-  const normalizedKeys = Array.from(fileIndex.keys());
-  const packageReferenceMatch = trimmedReference.match(/^\$\(find\s+([^)]+)\)(?:\/(.*))?$/);
-  if (packageReferenceMatch) {
-    const packageName = packageReferenceMatch[1]?.trim();
-    const relativePath = normalizeSourcePath(packageReferenceMatch[2] ?? '');
-    const searchPattern = normalizeSourcePath(
-      relativePath ? `${packageName}/${relativePath}` : packageName,
-    );
-
-    return (
-      normalizedKeys.find(
-        (candidate) => candidate === searchPattern || candidate.endsWith(`/${searchPattern}`),
-      ) ?? null
-    );
-  }
-
-  const normalizedReference = normalizeSourcePath(trimmedReference);
-  if (!normalizedReference) {
-    return null;
-  }
-
-  const normalizedBasePath = normalizeSourcePath(basePath);
-  if (normalizedBasePath) {
-    const baseParts = normalizedBasePath.split('/').filter(Boolean);
-    for (let index = baseParts.length; index >= 0; index -= 1) {
-      const prefix = baseParts.slice(0, index).join('/');
-      const candidatePath = normalizeRelativePath(
-        prefix ? `${prefix}/${normalizedReference}` : normalizedReference,
-      );
-      if (fileIndex.has(candidatePath)) {
-        return candidatePath;
-      }
-    }
-  }
-
-  if (fileIndex.has(normalizedReference)) {
-    return normalizedReference;
-  }
-
-  const fuzzyMatch = normalizedKeys.find(
-    (candidate) =>
-      candidate === normalizedReference || candidate.endsWith(`/${normalizedReference}`),
-  );
-  if (fuzzyMatch) {
-    return fuzzyMatch;
-  }
-
-  const fileName = getSourceFileName(normalizedReference);
-  if (!fileName || !fileName.includes('.')) {
-    return null;
-  }
-
-  return (
-    normalizedKeys.find(
-      (candidate) => candidate === fileName || candidate.endsWith(`/${fileName}`),
-    ) ?? null
-  );
 }
 
 function resolveMjcfReference(
@@ -194,22 +120,13 @@ function resolveMjcfReference(
     return null;
   }
 
-  const normalizedBasePath = normalizeSourcePath(basePath);
-  if (normalizedBasePath) {
-    const baseParts = normalizedBasePath.split('/').filter(Boolean);
-    for (let index = baseParts.length; index >= 0; index -= 1) {
-      const prefix = baseParts.slice(0, index).join('/');
-      const candidatePath = normalizeRelativePath(
-        prefix ? `${prefix}/${normalizedReference}` : normalizedReference,
-      );
-      if (fileIndex.has(candidatePath)) {
-        return candidatePath;
-      }
-    }
-  }
-
-  if (fileIndex.has(normalizedReference)) {
-    return normalizedReference;
+  // Join before normalizing so a leading ".." still refers to the parent.
+  // The final iteration also handles an entry point at the bundle root.
+  const parts = normalizeSourcePath(basePath).split('/').filter(Boolean);
+  for (let index = parts.length; index >= 0; index -= 1) {
+    const prefix = parts.slice(0, index).join('/');
+    const candidate = normalizeRelativePath(`${prefix}/${normalizedReference}`);
+    if (fileIndex.has(candidate)) return candidate;
   }
 
   return null;
@@ -254,10 +171,6 @@ function resolveIncludedFilePath(
   parentPath: string,
 ): string | null {
   const basePath = getSourceBasePath(parentPath);
-  if (parentFormat === 'xacro') {
-    return resolveXacroReference(reference, fileIndex, basePath);
-  }
-
   if (parentFormat === 'mjcf') {
     return resolveMjcfReference(reference, fileIndex, basePath);
   }
@@ -282,7 +195,14 @@ export function collectRelatedSourceEntries({
   allFileContents: Record<string, string>;
 }): SourceTextFileEntry[] {
   const rootContent = rootFile.content;
+  if (rootFile.format === 'xacro' && !rootContent.includes('<xacro:include')) return [];
   const fileIndex = buildSourceFileIndex(availableFiles, allFileContents);
+  if (rootFile.format === 'xacro') {
+    const files = Object.fromEntries(Array.from(fileIndex, ([path, entry]) => [path, entry.content]));
+    const paths = collectXacroIncludePaths(rootContent, normalizeSourcePath(rootFile.name), files);
+    return paths.flatMap((path) => fileIndex.get(path) ?? []);
+  }
+
   const visitedPaths = new Set<string>([normalizeSourcePath(rootFile.name)]);
   const relatedEntries: SourceTextFileEntry[] = [];
 
